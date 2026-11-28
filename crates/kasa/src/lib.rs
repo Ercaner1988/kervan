@@ -715,13 +715,16 @@ impl Kasa {
 
         if let Err(e) = uygula(cesit, &self.ev, &kayit) {
             // Geri alma: yazma yarıda kaldıysa dosyalar karışık kalmasın.
+            // Geri alma hatası bilerek yutulur: asıl hata `e` döndürülürken
+            // ikinci bir hatayla gölgelenmemeli. Kalan karışıklık `e` metninde
+            // ve dosya durumunda görünür; kullanıcı yeniden deneyebilir.
             for (yol, eski) in yollar.iter().zip(onceki.iter()) {
                 match eski {
                     Some(b) => {
-                        let _ = std::fs::write(yol, b);
+                        drop(std::fs::write(yol, b));
                     }
                     None => {
-                        let _ = std::fs::remove_file(yol);
+                        drop(std::fs::remove_file(yol));
                     }
                 }
             }
