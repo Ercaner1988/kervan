@@ -61,10 +61,10 @@ Beş amaç:
 
 Şunlar **ölçülmedi**, dolayısıyla yukarıdaki yüzdelerdeki payları bir yargıdır:
 
-1. Tarayıcı sürücüsünün uçtan uca çalışması (bugün süreç ayakta değil)
+1. Çok hesaplı paralel tarayıcı havuzu (11-11'de tek hesapta uçtan uca kanıt var)
 2. "358 sağlayıcı" hedefinin gerçekliği — kodda 4 yerleşik sağlayıcı var
 3. 7 arka ucun gerçek eforu — hiçbiri başlamadı
-4. GUI'nin görsel doğruluğu (ekran görüntüsü karşılaştırması yapılmadı)
+4. GUI'nin canlı, çok hesaplı ve uzun koşudaki görsel doğruluğu (11-15/16 denetimi tek oturumda, altı ekran üzerinde yapıldı)
 5. Tarayıcı eklentisinin canlı davranışı
 6. REST yukarı akışın kayıpsızlığı (ölçüm var, ama tam parite yok)
 7. 429 / cooldown davranışı
@@ -79,7 +79,7 @@ Panoda ayrı bölüm: depodaki belgelerin iddiaları ile ölçümün çeliştiğ
 
 - `PR.md` — kapı sayısı, mutant sayısı, sunucu satır sayısı, "main hiç commit almadı" iddiası
 - `port/envanter.json` — OmniRoute JS envanteri; Kervan sayısı değil
-- `port/durum.json` — 11 kapı yeşil ama defterde 4 planlanmış iş doğrulanmamış
+- `port/durum.json` — 13 kapıdan 10'u yeşil, 3'ü kırmızı (mühür-kontrol, durum-kontrol, defter-kontrol-final); defterde 5 planlanmış / 1 doğrulanmış ve kayıt 11-14'ten bayat
 
 ## 7. Nasıl koşulur
 

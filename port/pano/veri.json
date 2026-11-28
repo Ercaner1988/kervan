@@ -1,19 +1,19 @@
 {
-  "uretim": "2026-11-15T19:31:16.672Z",
+  "uretim": "2026-11-25T01:17:43.941Z",
   "kaynak": {
     "varsayim": "araclar\\pano\\varsayim.json",
-    "varsayim_surum": "2026-11-11"
+    "varsayim_surum": "2026-11-25"
   },
   "uyari": "Bu dosya ÖLÇÜM DEĞİLDİR. Buradaki her yüzde, ağırlık ve hedef bir DEĞERLENDİRMEdir. olc-topla.ts bunları ölçümlerle birleştirir ama ikisini ayrı bloklarda tutar.",
   "olcum": {
     "rust": {
-      "dosya": 94,
-      "satir": 32836,
-      "crate": 19
+      "dosya": 97,
+      "satir": 35205,
+      "crate": 20
     },
     "test": {
-      "birim": 294,
-      "entegrasyon_dosyasi": 22
+      "birim": 322,
+      "entegrasyon_dosyasi": 23
     },
     "kapilar": {
       "betik": 18,
@@ -68,7 +68,7 @@
     },
     "sunucu": {
       "var": true,
-      "route": 26
+      "route": 31
     },
     "saglayici": {
       "var": true,
@@ -107,9 +107,9 @@
       ]
     },
     "git": {
-      "commit": 145,
+      "commit": 150,
       "ilk": "2026-08-15|82510ae|Kervan: tarayıcı sürülü AI ağ geçidi, ilk dikey dilim",
-      "son": "2026-11-15 20:39:05 +0300|49fc9405005207081265fff09a54ff9fad77ca29|Add a local project status dashboard",
+      "son": "2026-11-17 16:55:15 +0300|a5523966bab8c0445978e118f209e5ec267990f4|ozellik(kasa): CLI hesap kasasi — Claude, Codex, Gemini arasinda gecis",
       "dal": "main",
       "kirli": 3
     },
@@ -139,23 +139,12 @@
       ]
     },
     "calisma": {
-      "ikili": [
-        {
-          "yol": "target/debug/kervan.exe",
-          "bayt": 18609664,
-          "tarih": "2026-11-15"
-        },
-        {
-          "yol": "target/release/kervan.exe",
-          "bayt": 12929536,
-          "tarih": "2026-11-14"
-        }
-      ]
+      "ikili": []
     },
     "belge": {
       "pr_md_var": true,
       "pr_md_bayt": 6276,
-      "kervan_gui_log_bayt": 793356,
+      "kervan_gui_log_bayt": 1066869,
       "envanter_var": true
     }
   },
@@ -169,9 +158,9 @@
         "alt": 80,
         "ust": 90,
         "durum": "calisiyor",
-        "gerekce": "Canlı ölçüm var: POST /v1/chat/completions HTTP 200, 237 token, 2561 ms, cost 0. /v1/models ve /kervan/secenekler testli. Eksik: 429/cooldown davranışı sınanmadı; 26 ucun yalnız 3'ünde parite ölçülü.",
+        "gerekce": "Canlı ölçüm var: POST /v1/chat/completions HTTP 200, 237 token, 2561 ms, cost 0. /v1/models ve /kervan/secenekler testli. Eksik: 429/cooldown davranışı sınanmadı; 28 ucun yalnız 4'ünde parite ölçülü.",
         "kanit": [
-          "port/uclar.toml: 3 gerçek uç",
+          "port/uclar.toml: 4 gerçek uç (28 kayıt)",
           "port/kayit/P5",
           "canlı ölçüm 2026-11-07"
         ]
@@ -255,27 +244,30 @@
         "id": "hesap-kimlik",
         "ad": "Çoklu hesap / kimlik yönetimi",
         "agirlik": 6,
-        "yuzde": 75,
-        "alt": 68,
-        "ust": 82,
+        "yuzde": 78,
+        "alt": 70,
+        "ust": 85,
         "durum": "calisiyor",
-        "gerekce": "Canlı dosyada 8 accounts kaydı, /accounts (göster/gizle/duraklat/devam), /kimlikler, /hesap/ac + /hesap/dogrula, eklenti kimlik testi. Eksik: hesap tavanı yuva adlarıyla eşleşmiyor — hesap başına tavan 12 kayıt gerektiriyor.",
+        "gerekce": "Canlı dosyada 8 accounts kaydı, /accounts (göster/gizle/duraklat/devam), /kimlikler, /hesap/ac + /hesap/dogrula, eklenti kimlik testi. 2026-11-17'de CLI hesap kasası eklendi (crates/kasa, p13_hesap_sabitleme_test.rs): Claude/Codex/Gemini arasında tek komutla geçiş. Eksik: hesap tavanı yuva adlarıyla eşleşmiyor — hesap başına tavan 12 kayıt gerektiriyor; kasadan geçiş canlı sunucuda sınanmadı.",
         "kanit": [
           "crates/sunucu/src/server.rs:129-158",
-          "p10_eklenti_kimlik_test.rs"
+          "p10_eklenti_kimlik_test.rs",
+          "crates/kasa/src/lib.rs (CLI hesap kasası)",
+          "crates/sunucu/tests/p13_hesap_sabitleme_test.rs"
         ]
       },
       {
         "id": "eklenti",
         "ad": "Tarayıcı eklentisi köprüsü",
         "agirlik": 5,
-        "yuzde": 55,
-        "alt": 45,
-        "ust": 65,
+        "yuzde": 60,
+        "alt": 50,
+        "ust": 70,
         "durum": "kismi",
-        "gerekce": "Protokol + hub + paylaşılan token, 82 KB tek dosyada. /ws/eklenti, /eklenti/token, /eklenti/sekmeler var. Eksik: gerçek tarayıcıda davranış sınanmadı; eklenti-openchamber tarafı neredeyse boş iskelet.",
+        "gerekce": "Protokol + hub + paylaşılan token, 82 KB tek dosyada. /ws/eklenti, /eklenti/token, /eklenti/sekmeler var. 2026-11-17'de eklenti-openchamber paneline oturum kutusu ve servis eşlemesi eklendi (panel/main.js +111 satır). Eksik: köprü sınırlı, gerçek tarayıcıda davranış hâlâ sınanmadı.",
         "kanit": [
-          "crates/eklenti/src/eklenti.rs 82242 B"
+          "crates/eklenti/src/eklenti.rs 82242 B",
+          "eklenti-openchamber/panel/main.js"
         ]
       },
       {
@@ -295,30 +287,32 @@
         "id": "gui",
         "ad": "Masaüstü GUI (egui)",
         "agirlik": 8,
-        "yuzde": 40,
-        "alt": 30,
-        "ust": 50,
+        "yuzde": 46,
+        "alt": 38,
+        "ust": 54,
         "durum": "kismi",
-        "gerekce": "Kural gereği yalnız Rust+egui. Yaklaşık 3.600 satır (gui 1.083 + pano-ekran 1.402 + akis-gui 1.146) ve 6 ekran tasarımı var. Eksik: bugün koşmuyor, görsel doğruluk ölçülmedi, arkadaki sunucu ayakta olmadan ekranlar boş.",
+        "gerekce": "Kural gereği yalnız Rust+egui; 6 ekran. 2026-11-15'te gerçek pencere üzerinde görsel denetim yapıldı (6 ekran, 8 bulgu); 11-16'da G1–G8 kapatılıp yeniden görsel olarak doğrulandı. Aynı gün ayarlar ekranına oturum anahtarı ekleme ve eksik API anahtarını her ekranda görünür kılma eklendi. Eksik: denetim tek oturumda; sunucu ayakta olmadan ekranlar boş; çok hesaplı ve uzun koşu görsel doğrulaması yok.",
         "kanit": [
           "crates/gui",
           "crates/pano-ekran/src/ 6 ekran",
-          "docs/pano/BILESENLER.md"
+          "docs/pano/BILESENLER.md",
+          "docs/denetim/2026-11-15-gui-gorsel-denetim.md (G1–G8 kapandı)"
         ]
       },
       {
         "id": "pano",
         "ad": "Kervan'ın kendi panosu",
         "agirlik": 4,
-        "yuzde": 45,
-        "alt": 40,
-        "ust": 50,
+        "yuzde": 52,
+        "alt": 46,
+        "ust": 58,
         "durum": "kismi",
-        "gerekce": "pano-veri (HTTP okuyucu) + pano-ekran (5+1 ekran), BILESENLER.md'de palet ve yerleşim tanımlı, SVG mockup'lar var. Eksik: gerçek veriyle çalışan pano yok — bu belge o boşluğun ilk dolduruluşu.",
+        "gerekce": "pano-veri (HTTP okuyucu) + pano-ekran (5+1 ekran), BILESENLER.md'de palet ve yerleşim tanımlı. 2026-11-15'ten beri web panosu (araclar/pano) diskten/gitten üretilen gerçek veriyle çalışıyor: http://127.0.0.1:8790/, veri kaynağı port/pano/veri.json. Eksik: egui pano ekranları canlı veriyle görsel olarak doğrulanmadı; web panosu hâlâ elle verilmiş değerlendirme yüzdelerini taşıyor.",
         "kanit": [
           "crates/pano-ekran 1402 satır",
           "docs/pano/BILESENLER.md",
-          "docs/pano/ekran1_acik.svg"
+          "docs/pano/ekran1_acik.svg",
+          "araclar/pano/olc-topla.ts -> port/pano/veri.json"
         ]
       },
       {
@@ -339,13 +333,13 @@
         "id": "kapi",
         "ad": "Kalite kapıları / mühür / mutasyon",
         "agirlik": 10,
-        "yuzde": 88,
-        "alt": 85,
-        "ust": 92,
+        "yuzde": 80,
+        "alt": 74,
+        "ust": 86,
         "durum": "calisiyor",
-        "gerekce": "Projenin en güçlü tarafı ve tek gerçek ölçüm kaynağı: 18 kapı betiği + 11 kapı testi, 59 mühürlü dosya, 12 mutant, 272 Rust testi, port/durum.json 11/11 yeşil. Eksik: defter 5 planlandı / 1 doğrulandı; hepsi.ts koşu başında durum.json üretmiyor (bayat durum riski).",
+        "gerekce": "Projenin en güçlü tarafı ve tek gerçek ölçüm kaynağı: 18 kapı betiği + 11 kapı testi, 59 mühürlü dosya, 12 mutant, 322 birim Rust testi + 23 entegrasyon dosyası. Ama port/durum.json (2026-11-14, P10) 13 kapıdan 10'unu yeşil gösteriyor; mühür-kontrol, durum-kontrol ve defter-kontrol-final kırmızı. Eksik: defter 5 planlandı / 1 doğrulandı; durum.json son katmanlardan sonra yenilenmedi (bayat durum riski).",
         "kanit": [
-          "port/durum.json 11/11",
+          "port/durum.json 10/13 (3 kırmızı)",
           "port/muhur.toml 59",
           "port/mutantlar.toml 12"
         ]
@@ -372,11 +366,11 @@
         "alt": 42,
         "ust": 52,
         "durum": "kismi",
-        "gerekce": "4 dilde README (tr/en/ar/ja), LICENSE, örnek yapılandırma, 3 bench. Eksik: PR.md bayat (20 kapı/7 mutant/sunucu 1240 satır/main'e commit yok — dördü de yanlış), port/envanter.json Kervan'ın değil OmniRoute'un sayıları, kervan_gui.log 793 KB repoda.",
+        "gerekce": "4 dilde README (tr/en/ar/ja), LICENSE, örnek yapılandırma, 3 bench. Eksik: PR.md bayat (20 kapı/7 mutant/sunucu 1240 satır/main'e commit yok — dördü de yanlış), port/envanter.json Kervan'ın değil OmniRoute'un sayıları, kervan_gui.log 1,04 MB repoda.",
         "kanit": [
           "PR.md",
           "port/envanter.json",
-          "kervan_gui.log 793356 B"
+          "kervan_gui.log 1066869 B"
         ]
       },
       {
@@ -398,9 +392,9 @@
         "id": "omni",
         "ad": "OmniRoute tam portu",
         "aciklama": "Referansın bütünü: 730 route, 358 sağlayıcı, 7 arka uç. Kervan bunun ne kadarını taşıyor?",
-        "yuzde": 53.61818181818182,
-        "alt": 47.31818181818182,
-        "ust": 60.43636363636364,
+        "yuzde": 53.972727272727276,
+        "alt": 47.45454545454545,
+        "ust": 60.86363636363637,
         "agirlik": 110,
         "satirlar": [
           {
@@ -449,14 +443,14 @@
             "id": "hesap-kimlik",
             "ad": "Çoklu hesap / kimlik yönetimi",
             "agirlik": 6,
-            "yuzde": 75,
+            "yuzde": 78,
             "disarida": false
           },
           {
             "id": "eklenti",
             "ad": "Tarayıcı eklentisi köprüsü",
             "agirlik": 5,
-            "yuzde": 55,
+            "yuzde": 60,
             "disarida": false
           },
           {
@@ -470,14 +464,14 @@
             "id": "gui",
             "ad": "Masaüstü GUI (egui)",
             "agirlik": 8,
-            "yuzde": 40,
+            "yuzde": 46,
             "disarida": false
           },
           {
             "id": "pano",
             "ad": "Kervan'ın kendi panosu",
             "agirlik": 4,
-            "yuzde": 45,
+            "yuzde": 52,
             "disarida": false
           },
           {
@@ -491,7 +485,7 @@
             "id": "kapi",
             "ad": "Kalite kapıları / mühür / mutasyon",
             "agirlik": 10,
-            "yuzde": 88,
+            "yuzde": 80,
             "disarida": false
           },
           {
@@ -521,9 +515,9 @@
         "id": "v1",
         "ad": "Kervan v1 manifestosu",
         "aciklama": "Kervan'ın kendi hedefi: tarayıcı sürülü ağ geçidi + REST köprüsü + çok hesaplı kota + masaüstü pano. OmniRoute'un 358 sağlayıcısı ve 7 arka ucu bu paydada YOK.",
-        "yuzde": 62.13861386138614,
-        "alt": 55.277227722772274,
-        "ust": 69.20792079207921,
+        "yuzde": 62.524752475247524,
+        "alt": 55.42574257425743,
+        "ust": 69.67326732673267,
         "agirlik": 101,
         "satirlar": [
           {
@@ -572,14 +566,14 @@
             "id": "hesap-kimlik",
             "ad": "Çoklu hesap / kimlik yönetimi",
             "agirlik": 6,
-            "yuzde": 75,
+            "yuzde": 78,
             "disarida": false
           },
           {
             "id": "eklenti",
             "ad": "Tarayıcı eklentisi köprüsü",
             "agirlik": 5,
-            "yuzde": 55,
+            "yuzde": 60,
             "disarida": false
           },
           {
@@ -593,14 +587,14 @@
             "id": "gui",
             "ad": "Masaüstü GUI (egui)",
             "agirlik": 8,
-            "yuzde": 40,
+            "yuzde": 46,
             "disarida": false
           },
           {
             "id": "pano",
             "ad": "Kervan'ın kendi panosu",
             "agirlik": 4,
-            "yuzde": 45,
+            "yuzde": 52,
             "disarida": false
           },
           {
@@ -614,7 +608,7 @@
             "id": "kapi",
             "ad": "Kalite kapıları / mühür / mutasyon",
             "agirlik": 10,
-            "yuzde": 88,
+            "yuzde": 80,
             "disarida": false
           },
           {
@@ -660,15 +654,15 @@
         "id": "A3",
         "ad": "Kotayı görmek ve hesapları akıllı dağıtmak",
         "hedef": "Hesap başına 5 saat/gün/hafta doluluk; tavan bilinmiyorsa kısıt uydurma; strateji seçilebilir",
-        "bugun": 62,
-        "not": "21 strateji + headroom + günlük pencere; defter→doluluk→sıra zinciri deterministik testle kanıtlandı (crates/sunucu/src/server.rs:1197 tavan_dolulugu_headroom_siralamasini_degistirir). Canlı çok-hesaplı dağıtım sınanmadı."
+        "bugun": 65,
+        "not": "21 strateji + headroom + günlük pencere; defter→doluluk→sıra zinciri deterministik testle kanıtlandı (crates/sunucu/src/server.rs:1197 tavan_dolulugu_headroom_siralamasini_degistirir). 11-17'de CLI hesap kasası eklendi. Canlı çok-hesaplı dağıtım ve kasadan geçiş sınanmadı."
       },
       {
         "id": "A4",
         "ad": "Masaüstünde tek pano",
         "hedef": "Oturum, rota, izleme, bağlam, ayarlar ekranları; hesap durumu tek bakışta",
-        "bugun": 42,
-        "not": "6 ekran tasarım + yaklaşık 3.600 satır; koşmuyor, görsel doğrulama yok."
+        "bugun": 46,
+        "not": "6 ekran tasarım; 11-15 görsel denetim (8 bulgu), 11-16 G1–G8 kapanışı, oturum anahtarı ve API anahtarı görünürlüğü eklendi. Canlı çok-hesaplı doğrulama ve uzun koşu yok."
       },
       {
         "id": "A5",
@@ -770,7 +764,7 @@
         "hedef": "wbc",
         "durum": "bagli",
         "kanit": "ilerleme-pano deseni",
-        "not": "Pano mimarisi ödünç alındı, kod alınmadı"
+        "not": "Pano mimarisi ve tek tık açıcı deseni ödünç alındı; kod kendi deposunda."
       },
       {
         "kaynak": "kervan",
@@ -829,7 +823,7 @@
     "Tarayıcı yolunda ek dosya yükleme, akış (stream) ve uzun koşu dayanıklılığı",
     "358 sağlayıcının gerçekten çalışabilirliği — yalnız 4'ü kodda, kalanı hedef",
     "7 arka ucun efor büyüklüğü — belge var, tahmin bile yok",
-    "GUI'nin görsel doğruluğu (ekranlar koşmadı)",
+    "GUI'nin canlı, çok hesaplı ve uzun koşudaki görsel doğruluğu (11-15/16 denetimi tek oturumda, altı ekran üzerinde yapıldı)",
     "Eklentinin gerçek tarayıcıdaki davranışı",
     "REST yukarı akışın her sağlayıcıda kayıpsızlığı (yalnız OpenRouter ve Kilo canlı denendi)",
     "429 / cooldown tepkisi (hiç sınanmadı)"
