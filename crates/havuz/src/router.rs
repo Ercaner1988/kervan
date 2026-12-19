@@ -164,6 +164,11 @@ impl RoutingStrategy {
         )
     }
 
+    /// Yerel auto sıralaması OmniRoute altın karşılaştırmasına dahil değildir.
+    pub fn kervanda_desteklenir(&self) -> bool {
+        *self == Self::Auto || self.desteklenir()
+    }
+
     /// OmniRoute strateji çekirdeği sırası (applyStrategyOrdering + weighted/round-robin
     /// çekirdekleri). Sıralamalar kararlıdır: eşitlikte özgün sıra korunur. `rastgele`
     /// [0, 1) kayan üretir (üretimde gerçek RNG, testte altındaki akış).
@@ -561,6 +566,7 @@ pub struct StratejiDurumu {
     /// Çok-combo desteklenirse buraya combo kimliği yazılmalı.
     pub combo_adi: String,
     model: HashMap<String, ModelSayimi>,
+    hesap_olcumu: HashMap<String, ModelSayimi>,
     hedef_istek: HashMap<String, u64>,
     deste: Option<Deste>,
     /// OmniRoute `rrCounters`: (anahtar, sayaç) ekleme sırasıyla. `MAX_RR_COUNTERS`
@@ -584,6 +590,7 @@ impl Default for StratejiDurumu {
             simdi_ms: 0,
             combo_adi: String::new(),
             model: HashMap::new(),
+            hesap_olcumu: HashMap::new(),
             hedef_istek: HashMap::new(),
             deste: None,
             rr_kenar_sayaclari: Vec::new(),
@@ -609,16 +616,35 @@ impl StratejiDurumu {
         } else {
             execution_key
         };
-        let m = self.model.entry(model_str.to_string()).or_default();
-        m.istek += 1;
-        m.toplam_gecikme_ms += gecikme_ms;
-        if basarili {
-            m.basari += 1;
+        for m in [
+            self.model.entry(model_str.to_string()).or_default(),
+            self.hesap_olcumu
+                .entry(execution_key.to_string())
+                .or_default(),
+        ] {
+            m.istek += 1;
+            if basarili {
+                m.basari += 1;
+            }
+            m.toplam_gecikme_ms += gecikme_ms;
         }
         *self
             .hedef_istek
             .entry(execution_key.to_string())
             .or_default() += 1;
+    }
+
+    fn otomatik_puan(&self, h: &Hedef) -> f64 {
+        let kalan = self
+            .kota
+            .get(&h.execution_key)
+            .map_or(0.5, |k| kota::kalan_yuzde(Some(k)) / 100.0);
+        let Some(m) = self.hesap_olcumu.get(&h.execution_key) else {
+            return kalan * 0.5;
+        };
+        let basari = (m.basari as f64 + 1.0) / (m.istek as f64 + 2.0);
+        let ms = m.toplam_gecikme_ms / m.basari.max(1) as f64;
+        kalan * basari / (1.0 + ms / 10000.0)
     }
 
     /// OmniRoute `getPricingForModel`: sağlayıcı ve model büyük/küçük harfe duyarsız; model
@@ -773,6 +799,15 @@ impl SmartRouter {
     /// (`Hedef::provider`), bu yüzden bir sağlayıcının bütün hesapları birlikte
     /// elenir — tek bozuk hesap sağlayıcının tamamını düşürmez.
     pub async fn hedef_sirasi(&self, candidates: &[Hedef]) -> Vec<Hedef> {
+        let strateji = *self.strategy.read().await;
+        self.stratejiyle_sirala(candidates, strateji).await
+    }
+
+    pub async fn stratejiyle_sirala(
+        &self,
+        candidates: &[Hedef],
+        strat: RoutingStrategy,
+    ) -> Vec<Hedef> {
         if candidates.is_empty() {
             return Vec::new();
         }
@@ -790,7 +825,12 @@ impl SmartRouter {
             &healthy
         };
 
-        let strat = *self.strategy.read().await;
+        if strat == RoutingStrategy::Auto {
+            let durum = self.durum.read().await;
+            healthy.retain(|h| durum.otomatik_puan(h) > 0.0);
+            healthy.sort_by(|a, b| durum.otomatik_puan(b).total_cmp(&durum.otomatik_puan(a)));
+            return healthy;
+        }
         if !strat.desteklenir()
             && !self
                 .desteksiz_uyarildi
@@ -1033,6 +1073,36 @@ mod tests {
     }
 
     // ---- Kota duyarlı çekirdekler (reset-aware / reset-window / headroom / quota-weighted) ----
+
+    #[tokio::test]
+    async fn otomatik_hesap_kota_gecikme_hata_ve_devreyi_gözetir() {
+        let r = SmartRouter::new(RoutingStrategy::Auto);
+        let a = Hedef::hesap("gemini", "Işık");
+        let b = Hedef::hesap("gemini", "Şule");
+        let aday = [a.clone(), b.clone()];
+        r.record_success_hesap("gemini", Some("Işık"), 1000).await;
+        r.record_success_hesap("gemini", Some("Şule"), 100).await;
+        assert_eq!(
+            r.hedef_sirasi(&aday).await[0].execution_key,
+            b.execution_key
+        );
+        r.record_failure_hesap("gemini", Some("Şule")).await;
+        assert_eq!(
+            r.hedef_sirasi(&aday).await[0].execution_key,
+            a.execution_key
+        );
+        r.kota_sinyalleri_besle(HashMap::from([(
+            a.execution_key.clone(),
+            kota::KotaSnapshot::anlik_goruntu(Some((10, 10)), None, None),
+        )]))
+        .await;
+        let s = r.hedef_sirasi(&aday).await;
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].execution_key, b.execution_key);
+        r.record_failure("gemini").await;
+        r.record_failure("gemini").await;
+        assert!(r.hedef_sirasi(&aday).await.is_empty());
+    }
 
     fn hedef(ad: &str) -> Hedef {
         Hedef {

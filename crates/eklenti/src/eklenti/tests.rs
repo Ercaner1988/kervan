@@ -112,6 +112,30 @@ async fn en_az_kullanilan_hesap_seciliyor() {
     assert_eq!(hub.bagli_sekmeler().await, vec!["gemini"]);
 }
 
+#[tokio::test]
+async fn profil_kaydi_secim_ve_kota_ayni_kimligi_kullanir() {
+    let hub = EklentiHub::new();
+    let (tx, _rx) = mpsc::channel(2);
+    hub.sekme_kaydet("gemini".into(), "Işık".into(), tx.clone())
+        .await;
+    hub.sekme_kaydet("gemini".into(), " Işık ".into(), tx.clone())
+        .await;
+    hub.sekme_kaydet("gemini".into(), " ".into(), tx.clone())
+        .await;
+    assert_eq!(hub.bagli_hesaplar().await, ["gemini:Işık"]);
+    assert!(hub.hesap_sec("gemini", Some(" ")).await.is_err());
+    assert_eq!(
+        hub.hesap_sec("gemini", Some(" Işık ")).await.unwrap().1,
+        "Işık"
+    );
+    let izin = hub.kota_izni_al("gemini", " Işık ").await.unwrap();
+    assert!(hub.kota_izni_al("gemini", "Işık").await.is_none());
+    drop(izin);
+    assert!(hub.kota_izni_al("gemini", "Işık").await.is_some());
+    hub.sekme_ayril_eger("gemini", " Işık ", &tx).await;
+    assert!(hub.bagli_hesaplar().await.is_empty());
+}
+
 /// Eski eklenti `profile` alanı göndermez; ayrıştırma düşmemeli ve sunucu
 /// `Sor` içinde profili `None` bırakmalı (eklenti kendi varsayılanına düşer).
 #[test]

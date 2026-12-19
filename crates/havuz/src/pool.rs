@@ -50,11 +50,11 @@ impl AccountState {
     /// kalinca bekleme 0 cikiyor, dongu bir saat boyunca saniyede 20 tur atarak bosa
     /// doniyordu. Engelin ne oldugunu bilen tek yer burasi, o yuzden sureyi de burasi
     /// soylemeli.
-    fn hazir_zamani(&mut self, simdi: Instant, pacing: &Pacing) -> Option<Instant> {
+    pub fn hazir_zamani(&mut self, simdi: Instant, pacing: &Pacing) -> Option<Instant> {
+        self.buda(simdi);
         if self.paused_reason.is_some() {
             return None;
         }
-        self.buda(simdi);
         let mut ne_zaman = self.not_before.unwrap_or(simdi);
         if pacing.hourly_cap > 0 && self.recent.len() as u32 >= pacing.hourly_cap {
             // Tavan dolu: en eski istek pencereden dusunce yer acilir. `recent` sirali
@@ -507,6 +507,96 @@ impl Pool {
         }
     }
 
+    pub async fn hazir_adaylari_sec(
+        &self,
+        adaylar: &mut Vec<crate::router::Hedef>,
+        oturum: Option<u64>,
+    ) {
+        let sabit = match oturum {
+            Some(iz) => self.sabitler.lock().await.get(&iz).copied(),
+            None => None,
+        };
+        if let Some(i) = sabit
+            && let Some(slot) = self.slots.get(i)
+            && adaylar.iter().any(|h| {
+                h.provider == slot.provider.ad
+                    && h.connection_id.as_deref() == Some(&slot.hesap_adi)
+            })
+        {
+            let karar = sabit_karari(&mut *slot.state.lock().await, Instant::now(), &self.pacing);
+            if let Sabit::Bekle(sure) = karar {
+                tokio::time::sleep(sure).await;
+            }
+        }
+        let mut hazir = Vec::with_capacity(adaylar.len());
+        for hedef in adaylar.drain(..) {
+            if let Some(ad) = &hedef.connection_id {
+                let Some((i, slot)) = self
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.provider.ad == hedef.provider && s.hesap_adi == *ad)
+                else {
+                    // Eklenti hesapları havuzun bekleme ve oturum kilitlerini kullanmaz.
+                    hazir.push(hedef);
+                    continue;
+                };
+                let mut durum = slot.state.lock().await;
+                let simdi = Instant::now();
+                if durum
+                    .hazir_zamani(simdi, &self.pacing)
+                    .is_none_or(|t| t > simdi)
+                {
+                    continue;
+                }
+                if sabit == Some(i) {
+                    hazir.insert(0, hedef);
+                    continue;
+                }
+            }
+            hazir.push(hedef);
+        }
+        *adaylar = hazir;
+    }
+
+    /// Yalnız yönlendiricinin onayladığı hesabı kiralar. Yedeği çağıran seçer.
+    pub async fn secileni_kirala(
+        &self,
+        oturum: Option<u64>,
+        saglayici: &str,
+        hesap: &str,
+    ) -> Result<Lease<'_>> {
+        let i = self
+            .slots
+            .iter()
+            .position(|s| s.provider.ad == saglayici && s.hesap_adi == hesap)
+            .context("Seçilen hesap havuzda yok")?;
+        let izin = self.kapi_izin(saglayici).await?;
+        let slot = &self.slots[i];
+        let guard = self.kimlikler[slot.kimlik].oturum.lock().await;
+        let mut durum = slot.state.lock().await;
+        let simdi = Instant::now();
+        if durum
+            .hazir_zamani(simdi, &self.pacing)
+            .is_none_or(|t| t > simdi)
+        {
+            bail!("Seçilen hesap hazır değil");
+        }
+        drop(durum);
+        let (guard, yeni_dizi) = self.oturumu_hazirla(i, oturum, guard).await?;
+        if let Some(k) = oturum {
+            self.sabitle(k, i).await;
+        }
+        Ok(Lease {
+            index: i,
+            name: slot.hesap_adi.clone(),
+            provider: slot.provider.clone(),
+            yeni_dizi,
+            _kapi: izin,
+            guard,
+        })
+    }
+
     /// Kullanilabilir hesaplardan **en az kullanilani** sec, oturumunu (gerekirse acarak)
     /// kilitle ve hiz gecikmesini uygula.
     ///
@@ -760,9 +850,18 @@ impl Pool {
         konusma: Option<u64>,
     ) -> Result<(tokio::sync::MutexGuard<'_, Option<AcikOturum>>, bool)> {
         let slot = &self.slots[i];
-        let sad = slot.provider.ad.clone();
-        let mut guard = self.kimlikler[slot.kimlik].oturum.lock().await;
+        let guard = self.kimlikler[slot.kimlik].oturum.lock().await;
+        self.oturumu_hazirla(i, konusma, guard).await
+    }
 
+    async fn oturumu_hazirla<'a>(
+        &'a self,
+        i: usize,
+        konusma: Option<u64>,
+        mut guard: tokio::sync::MutexGuard<'a, Option<AcikOturum>>,
+    ) -> Result<(tokio::sync::MutexGuard<'a, Option<AcikOturum>>, bool)> {
+        let slot = &self.slots[i];
+        let sad = slot.provider.ad.clone();
         if guard.is_none() {
             let s = Session::open(
                 &self.ortam.profiles_root,
@@ -1130,6 +1229,101 @@ mod tests {
             },
         )
         .expect("gemini taninmali")
+    }
+
+    #[tokio::test]
+    async fn otomatik_secim_yalniz_hazir_ve_elenmemis_sabiti_onceler() {
+        use crate::router::Hedef;
+        let p = havuz_n(pacing(0), 5, &HashMap::new());
+        for i in 0..3 {
+            p.kota_doldu(i, Duration::from_secs(60)).await;
+        }
+        let adaylar = || {
+            (0..5)
+                .map(|i| Hedef::hesap("gemini", &format!("hesap{i}")))
+                .collect::<Vec<_>>()
+        };
+        p.sabitle(9, 4).await;
+        let mut liste = adaylar();
+        p.hazir_adaylari_sec(&mut liste, Some(9)).await;
+        assert_eq!(
+            liste
+                .iter()
+                .map(|h| h.connection_id.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("hesap4"), Some("hesap3")]
+        );
+        liste.remove(0);
+        liste.push(Hedef::saglayici("Şule"));
+        p.hazir_adaylari_sec(&mut liste, Some(9)).await;
+        assert_eq!(liste.len(), 2);
+        assert_eq!(liste[0].connection_id.as_deref(), Some("hesap3"));
+        assert_eq!(liste[1].provider, "Şule");
+        p.kota_doldu(4, Duration::from_millis(15)).await;
+        let mut liste = adaylar();
+        p.hazir_adaylari_sec(&mut liste, Some(9)).await;
+        assert_eq!(liste[0].connection_id.as_deref(), Some("hesap4"));
+        p.kota_doldu(4, PIN_MAX_BEKLEME + Duration::from_secs(60))
+            .await;
+        let mut liste = adaylar();
+        p.hazir_adaylari_sec(&mut liste, Some(9)).await;
+        assert_eq!(liste.len(), 1);
+        assert_eq!(liste[0].connection_id.as_deref(), Some("hesap3"));
+    }
+
+    #[tokio::test]
+    async fn bekleyen_secim_sabit_hesaba_donmez() {
+        let p = havuz_n(pacing(0), 2, &HashMap::new());
+        p.sabitle(9, 0).await;
+        let kilit = p.kimlikler[p.slots[1].kimlik].oturum.lock().await;
+        let istek = p.secileni_kirala(Some(9), "gemini", "hesap1");
+        tokio::pin!(istek);
+        tokio::select! {
+            biased;
+            _ = &mut istek => panic!("Kilit bırakılmadan seçim tamamlandı"),
+            _ = std::future::ready(()) => (),
+        }
+        p.kota_doldu(1, Duration::from_secs(60)).await;
+        drop(kilit);
+        assert!(matches!(istek.await,Err(e) if e.to_string()=="Seçilen hesap hazır değil"));
+        assert_eq!(p.kapilar["gemini"].available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn sekiz_hesapta_izinler_ve_beklemeler_ayridir() {
+        let p = Arc::new(havuz_n(
+            pacing(0),
+            8,
+            &HashMap::from([("gemini".into(), 8)]),
+        ));
+        let mut isler = tokio::task::JoinSet::new();
+        for i in 0..8 {
+            let p = p.clone();
+            isler.spawn(async move {
+                let izin = p.kapi_izin("gemini").await.unwrap();
+                match i {
+                    0 => p.duraklat(i, "İnsan doğrulaması").await,
+                    1 => p.kota_doldu(i, Duration::from_secs(60)).await,
+                    _ => p.basarili(i).await,
+                }
+                izin
+            });
+        }
+        let izinler = tokio::time::timeout(Duration::from_secs(3), isler.join_all())
+            .await
+            .unwrap();
+        assert_eq!(p.kapilar["gemini"].available_permits(), 0);
+        let simdi = Instant::now();
+        for (i, slot) in p.slots.iter().enumerate() {
+            let zaman = slot.state.lock().await.hazir_zamani(simdi, &p.pacing);
+            match i {
+                0 => assert!(zaman.is_none()),
+                1 => assert!(zaman.unwrap() > simdi),
+                _ => assert!(zaman.unwrap() <= simdi),
+            }
+        }
+        drop(izinler);
+        assert_eq!(p.kapilar["gemini"].available_permits(), 8);
     }
 
     /// Kapi varsayilan olarak 1 olmali: hesap sayisi kac olursa olsun ayni siteye

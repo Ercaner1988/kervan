@@ -22,9 +22,6 @@ async fn p5_e2e_nonce_testi() {
     let nonce_klon = nonce_degeri.clone();
 
     let env_key_name = "TEST_P5_NONCE_API_KEY";
-    unsafe {
-        std::env::set_var(env_key_name, "test-nonce-key");
-    }
 
     // Sahte yukarı akış sunucusu
     tokio::spawn(async move {
@@ -139,7 +136,12 @@ async fn p5_e2e_nonce_testi() {
         ),
         sayaclar: Default::default(),
         rest_hedefleri,
-        yukari: kervan_yukari::Yukari::new(),
+        yukari: kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == env_key_name).then(|| "test-nonce-key".to_owned())
+            }),
+        ),
         yedek_deneme: true,
         azami_deneme: 3,
         panel: Default::default(),
@@ -200,9 +202,6 @@ async fn p5_e2e_nonce_testi() {
         content
     );
 
-    unsafe {
-        std::env::remove_var(env_key_name);
-    }
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 

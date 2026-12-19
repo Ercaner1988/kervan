@@ -6,9 +6,11 @@ uzantı. OpenCode'un sağlayıcı yolu değişmez: OpenCode yine doğrudan
 
 ## Ne yapar
 
+İstek sayısı, başarılı istekler ve ortalama gecikme `/kervan/durum` özetinden gelir. Eski sunucuda bu ölçümler `—` görünür. Depo kökünde `bun test eklenti-openchamber/servis.test.js eklenti/test/openchamber-panel.test.js`, kontrol servisini yerel taklit ağ geçidiyle ve paneli taklit DOM ile sınar; OpenChamber veya tarayıcı açmaz. DOM testi, `eklenti/test` dizinindeki mevcut test bağımlılıklarını kullanır.
+
 | Panel bölümü | Kervan ucu |
 |---|---|
-| Durum / ölçümler | `/accounts`, `/eklenti/sekmeler`, `/telemetri` |
+| Durum / ölçümler | `/accounts`, `/eklenti/sekmeler`, `/telemetri`, `/kervan/durum` |
 | Yönlendirme stratejisi | `GET/POST /yonlendirme` |
 | Havuz hesabı duraklat / devam | `POST /accounts/{i}/duraklat`, `/devam` |
 | Bağlı web sekmeleri | `/eklenti/sekmeler` |

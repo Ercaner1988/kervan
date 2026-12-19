@@ -45,7 +45,12 @@ fn durum(rest_hedefleri: std::collections::HashMap<String, kervan_yukari::Hedef>
         ),
         sayaclar: Default::default(),
         rest_hedefleri,
-        yukari: kervan_yukari::Yukari::new(),
+        yukari: kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            Arc::new(|ad| {
+                matches!(ad, "TEST_P9_AUTO_KEY" | "TEST_P9_FAILOVER_KEY").then(|| "test-key".into())
+            }),
+        ),
         yedek_deneme: true,
         azami_deneme: 3,
         panel: Default::default(),
@@ -200,7 +205,6 @@ fn istemci() -> ureq::Agent {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auto_istegi_rest_adayina_duser() {
     let env_key = "TEST_P9_AUTO_KEY";
-    unsafe { std::env::set_var(env_key, "test-key") };
 
     let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up_addr = up.local_addr().unwrap();
@@ -252,7 +256,6 @@ async fn auto_istegi_rest_adayina_duser() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auto_ilk_aday_bozuksa_yedege_gecer() {
     let env_key = "TEST_P9_FAILOVER_KEY";
-    unsafe { std::env::set_var(env_key, "test-key") };
 
     let bozuk = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bozuk_addr = bozuk.local_addr().unwrap();

@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::rest::rest_denemesi;
 use crate::server::{
-    AppState, Message, TOHUM_AZAMI, hata, konusma_izi, kota_anlik_goruntuleri, model_kimligi,
-    simdi, son_kullanici_mesaji, tohum_istemi, yonlendirme_hedefleri,
+    AppState, Message, TOHUM_AZAMI, hata, hesap_kota_tavanlari, konusma_izi,
+    kota_anlik_goruntuleri, kota_goruntusu, model_kimligi, simdi, son_kullanici_mesaji,
+    tohum_istemi, yonlendirme_hedefleri,
 };
 
 // ─── OpenAI bicimleri ────────────────────────────────────────────────────────
@@ -144,6 +145,13 @@ pub(crate) async fn chat(
     }
     // Cozulmus istek: (tanim, istenen durum). Cozulmemis kod istek GONDERILMEDEN hata.
     let mut anahtar_istegi: Vec<(crate::browser::Anahtar, bool)> = Vec::new();
+    let strateji = *st.router.strategy.read().await;
+    let akilli = otomatik && strateji == crate::router::RoutingStrategy::Auto;
+    let web_hesaplari = if akilli {
+        Some(st.eklenti_hub.bagli_hesaplar().await)
+    } else {
+        None
+    };
     let (adaylar, yedeklenebilir) = if otomatik {
         // 'auto' adayları ÜÇ kaynaktan gelir: bağlı eklenti sekmeleri, havuz
         // hesapları ve REST hedefleri. Böylece yerel (anahtarlı) ve web
@@ -151,8 +159,10 @@ pub(crate) async fn chat(
         //
         // Karar HESAP düzeyinde verilir: aynı sağlayıcının iki hesabı ayrı
         // adaydır, böylece kota/least-used stratejileri hesap seçebilir.
-        let hedefler = yonlendirme_hedefleri(&st).await;
-        if hedefler.is_empty() {
+        let hedefler = yonlendirme_hedefleri(&st, web_hesaplari.as_deref()).await;
+        if hedefler.is_empty() && akilli {
+            (hedefler, false)
+        } else if hedefler.is_empty() {
             (
                 vec![crate::router::Hedef::saglayici(&st.varsayilan_saglayici)],
                 false,
@@ -163,7 +173,7 @@ pub(crate) async fn chat(
             st.router
                 .kota_sinyalleri_besle(kota_anlik_goruntuleri(&st).await)
                 .await;
-            let sirali = st.router.hedef_sirasi(&hedefler).await;
+            let sirali = st.router.stratejiyle_sirala(&hedefler, strateji).await;
             (sirali, true)
         }
     } else {
@@ -376,6 +386,12 @@ pub(crate) async fn chat(
         }
     }
 
+    if akilli {
+        st.pool
+            .hazir_adaylari_sec(&mut adaylar, konusma_izi(&req.messages))
+            .await;
+    }
+
     // Yedek deneme: yalnız 'auto' isteğinde ve akış/yanıt başlamadan önceki
     // hatada sıradaki adaya geçilir. `azami_deneme` kaç aday deneneceğini sınırlar.
     let azami = if yedeklenebilir && st.yedek_deneme {
@@ -398,25 +414,30 @@ pub(crate) async fn chat(
     if azami < adaylar.len() {
         let mut gorulen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for h in &adaylar {
-            if denenecek.len() == azami {
+            if !akilli && denenecek.len() == azami {
                 break;
             }
             if gorulen.insert(h.provider.as_str()) {
                 denenecek.push(h);
             }
         }
-        for h in &adaylar {
-            if denenecek.len() == azami {
-                break;
-            }
-            if !denenecek.iter().any(|d| d.execution_key == h.execution_key) {
-                denenecek.push(h);
-            }
-        }
+        let kalan_sinir = if akilli {
+            adaylar.len()
+        } else {
+            azami - denenecek.len()
+        };
+        let secilenler: std::collections::HashSet<_> =
+            denenecek.iter().map(|h| &h.execution_key).collect();
+        denenecek.extend(
+            adaylar
+                .iter()
+                .filter(|h| !secilenler.contains(&h.execution_key))
+                .take(kalan_sinir),
+        );
     } else {
         denenecek.extend(adaylar.iter());
     }
-
+    let mut denenen = 0;
     let mut son_hata: Option<Response> = None;
     // Secimler tek yapida toplanir: deneme dongusu icinde ayni sekilde kullanilir.
     // `tercih` her adayda değiştiği için döngü içinde kopyalanır.
@@ -426,6 +447,7 @@ pub(crate) async fn chat(
         hesap: hedef_profil,
         menu: secim_menusu,
         tercih: None,
+        kesin: akilli,
     };
     // Sabitlenen hesap havuzda mı? Havuzda ise eklenti sekmesi hiç denenmez:
     // hesap yalnız WebDriver taşıyıcısında yaşar, eklentiye sormak anlamsızdır
@@ -435,10 +457,7 @@ pub(crate) async fn chat(
     let sabit_profil = secim_temel.hesap.clone();
     for hedef in denenecek.iter().copied() {
         let ad = hedef.provider.as_str();
-        // Tercih sırası: insanın sabitlediği hesap (havuzda yumuşak tercih olarak
-        // uygulanır — hazır değilse en-az-kullanılana düşülür), yoksa yönlendiricinin
-        // seçtiği bağlantı. Sabitlenen hesap yönlendiricinin seçimini EZER: insan
-        // seçimi tahminle değiştirilmez.
+        // Açık hesap seçimini yönlendirici değiştiremez.
         let secim = SecimIstegi {
             tercih: secim_temel
                 .hesap
@@ -448,7 +467,7 @@ pub(crate) async fn chat(
         };
         if otomatik {
             println!(
-                "akilli-rota   : 'auto' adayı deneniyor -> [{}{}]",
+                "akilli-rota   : 'auto' adayı değerlendiriliyor -> [{}{}]",
                 ad,
                 hedef
                     .connection_id
@@ -458,11 +477,41 @@ pub(crate) async fn chat(
             );
         }
 
+        let web_profili = hedef.connection_id.as_deref().filter(|profil| {
+            akilli
+                && !havuzda_var(&st, ad, profil)
+                && web_hesaplari.as_ref().is_some_and(|hesaplar| {
+                    hesaplar.contains(&crate::eklenti::hesap_anahtari(ad, profil))
+                })
+        });
         let sonuc = if let Some(hedef) = st.rest_hedefleri.get(ad).cloned() {
             rest_denemesi(&st, &hedef, &raw_val, None, req.stream).await
-        } else if !sabit_profil
-            .as_deref()
-            .is_some_and(|p| havuzda_var(&st, ad, p))
+        } else if let Some(profil) = web_profili {
+            if sabit_profil.as_deref().is_some_and(|p| p != profil) {
+                continue;
+            }
+            let tavanlar = hesap_kota_tavanlari(&st.kota_ayar);
+            let _izin = if tavanlar.iter().any(Option::is_some) {
+                let Some(izin) = st.eklenti_hub.kota_izni_al(ad, profil).await else {
+                    continue;
+                };
+                let guncel = kota_goruntusu(&st, profil, ad, tavanlar).await;
+                if kervan_havuz::kota_duyarli::kalan_yuzde(Some(&guncel)) == 0.0 {
+                    continue;
+                }
+                Some(izin)
+            } else {
+                None
+            };
+            let secim = SecimIstegi {
+                hesap: Some(profil.into()),
+                ..secim
+            };
+            eklenti_denemesi(&st, ad, &gonderilecek_istem, &req, &secim).await
+        } else if !akilli
+            && !sabit_profil
+                .as_deref()
+                .is_some_and(|p| havuzda_var(&st, ad, p))
             && st.eklenti_hub.sekme_var_mi(ad).await
         {
             // TAŞIYICI AYRIMI (2026-11-14 ölçümü; tazelik süzgeci 2026-11-15):
@@ -476,7 +525,11 @@ pub(crate) async fn chat(
             // havuz yedeği denenir. 429 KOTA yanıtı taşıyıcı hatası DEĞİLDİR:
             // istemciye aynen döner.
             match eklenti_denemesi(&st, ad, &gonderilecek_istem, &req, &secim).await {
-                Err((yanit, true)) if yanit.status() != StatusCode::TOO_MANY_REQUESTS => {
+                Err((yanit, true))
+                    if !akilli
+                        && sabit_profil.is_none()
+                        && yanit.status() != StatusCode::TOO_MANY_REQUESTS =>
+                {
                     println!(
                         "[{}] eklenti yolu taşıyamadı ({}), havuz yedeği denenecek",
                         ad,
@@ -487,15 +540,18 @@ pub(crate) async fn chat(
                 }
                 diger => diger,
             }
+        } else if akilli && hedef.connection_id.is_none() {
+            continue;
         } else {
             havuz_denemesi(&st, ad, &req, &istem, &yonerge, &gonderilecek_istem, &secim).await
         };
 
+        denenen += 1;
         match sonuc {
             Ok(yanit) => return yanit,
             Err((yanit, yeniden)) => {
                 son_hata = Some(yanit);
-                if !yeniden {
+                if !yeniden || denenen >= azami {
                     break;
                 }
             }
@@ -556,7 +612,9 @@ async fn eklenti_denemesi(
         .await
     {
         Err(e) => match e.downcast::<crate::eklenti::YarimYanit>() {
-            Ok(crate::eklenti::YarimYanit(yarim)) => kurtar(st, saglayici, yarim).await,
+            Ok(crate::eklenti::YarimYanit(yarim)) => {
+                kurtar(st, saglayici, secim.hesap.as_deref(), yarim).await
+            }
             Err(e) => Err(e),
         },
         tamam => tamam,
@@ -564,7 +622,14 @@ async fn eklenti_denemesi(
     match sonuc {
         Ok(yanit) => {
             if kota::kota_sinyali(&yanit, &st.kota_ayar.isaretler) {
-                st.router.record_failure(saglayici).await;
+                st.router
+                    .record_failure_hesap(saglayici, secim.hesap.as_deref())
+                    .await;
+                if let Some(profil) = secim.hesap.as_deref() {
+                    st.defter
+                        .yaz(profil, saglayici, Sonuc::Kota, Some(kirp(&yanit)))
+                        .await;
+                }
                 println!("[{}] eklenti KOTA bildirdi", saglayici);
                 return Err((
                     hata(
@@ -575,7 +640,12 @@ async fn eklenti_denemesi(
                 ));
             }
             let latency = t.elapsed().as_millis() as u64;
-            st.router.record_success(saglayici, latency).await;
+            st.router
+                .record_success_hesap(saglayici, secim.hesap.as_deref(), latency)
+                .await;
+            if let Some(profil) = secim.hesap.as_deref() {
+                st.defter.yaz(profil, saglayici, Sonuc::Basari, None).await;
+            }
             println!(
                 "[{}] eklenti yaniti alindi ({:.1} sn)",
                 saglayici,
@@ -589,7 +659,9 @@ async fn eklenti_denemesi(
             ))
         }
         Err(e) => {
-            st.router.record_failure(saglayici).await;
+            st.router
+                .record_failure_hesap(saglayici, secim.hesap.as_deref())
+                .await;
             println!("[{}] eklenti hatasi: {e:#}", saglayici);
             Err((
                 hata(
@@ -646,13 +718,8 @@ struct SecimIstegi {
     /// `kervan/gemini/otomatik@hesap` → 500). Karar ile uygulama AYNI menüyü
     /// görmek zorunda.
     menu: Option<kervan_secim::ModelMenusu>,
-    /// Yönlendiricinin seçtiği hesap (YUMUŞAK tercih).
-    ///
-    /// `hesap` ile karıştırılmamalı: `hesap` insanın sabitlediği profildir ve
-    /// bağlı değilse istek 400 döner. Buradaki `tercih` yalnız sıralama
-    /// sonucudur; hesap hazır değilse sessizce en-az-kullanılana düşülür —
-    /// kota dolmuş bir hesapta beklemek isteği kilitlerdi.
     tercih: Option<String>,
+    kesin: bool,
 }
 
 /// WebDriver havuzundan tek deneme. Hesap kiralanamazsa ya da model yanıtı
@@ -695,18 +762,14 @@ async fn havuz_denemesi(
                 }
             }
         };
-    // Havuzdan hesap kirala: konusma kendi hesabina sabitlenir, hiz butcesi burada
-    // uygulanir, gerekirse beklenir. `secim.tercih` yönlendiricinin seçtiği
-    // hesaptır; hazır değilse en-az-kullanılan yoluna düşülür (kilit değil).
-    let mut lease = match st
-        .pool
-        .acquire_for_hesap(
-            konusma_izi(&req.messages),
-            saglayici,
-            secim.tercih.as_deref(),
-        )
-        .await
-    {
+    let iz = konusma_izi(&req.messages);
+    let kiralama = match secim.tercih.as_deref() {
+        Some(ad) if secim.kesin || secim.hesap.is_some() => {
+            st.pool.secileni_kirala(iz, saglayici, ad).await
+        }
+        tercih => st.pool.acquire_for_hesap(iz, saglayici, tercih).await,
+    };
+    let mut lease = match kiralama {
         Ok(l) => l,
         Err(e) => {
             return Err((
@@ -837,7 +900,12 @@ async fn havuz_denemesi(
 
 /// Eklenti zaman aşımında kesilen yanıtı bir kez devam istemiyle sürdürür ve diker.
 /// Devam da gelmezse yarım metni yanıt diye vermek yerine hata döner.
-async fn kurtar(st: &AppState, saglayici: &str, yarim: String) -> Result<String> {
+async fn kurtar(
+    st: &AppState,
+    saglayici: &str,
+    profil: Option<&str>,
+    yarim: String,
+) -> Result<String> {
     use kervan_akis::stream_recovery::DikisBirlestirici as Dikis;
     println!(
         "[{saglayici}] yanit yarida kesildi ({} karakter), devam isteniyor",
@@ -845,7 +913,13 @@ async fn kurtar(st: &AppState, saglayici: &str, yarim: String) -> Result<String>
     );
     let devam = st
         .eklenti_hub
-        .sor(saglayici, &Dikis::devam_istemi_olustur(&yarim), st.timeout)
+        .sor_ekli_hesap(
+            saglayici,
+            profil,
+            &Dikis::devam_istemi_olustur(&yarim),
+            Vec::new(),
+            st.timeout,
+        )
         .await
         .map_err(|e| anyhow::anyhow!("yanit yarida kesildi, devami da alinamadi: {e:#}"))?;
     st.sayaclar

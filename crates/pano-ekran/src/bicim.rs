@@ -59,9 +59,10 @@ pub fn hesap_durum_rengi(durum: &HesapDurumu, ui: &Ui) -> Color32 {
     let p = palet(ui);
     match durum {
         HesapDurumu::Hazir => p.yesil,
-        HesapDurumu::KotaBekliyor { .. } => p.hardal,
+        HesapDurumu::Bagli => p.soluk,
+        HesapDurumu::Bekliyor { .. } | HesapDurumu::KotaBekliyor { .. } => p.hardal,
         HesapDurumu::GirisGerekli => p.soluk,
-        HesapDurumu::InsanKapisi => p.mercan,
+        HesapDurumu::Duraklatildi | HesapDurumu::InsanKapisi => p.mercan,
     }
 }
 

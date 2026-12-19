@@ -52,8 +52,11 @@ impl BrowserBinary {
     /// Once yapilandirma, sonra bilinen kurulum yollari. Bulunamazsa acik hata —
     /// sessizce baska bir tarayiciya dusmek yanlis hesaba baglanmak demektir.
     pub fn discover() -> Result<Self> {
-        if let Some(p) = std::env::var_os("KERVAN_BROWSER") {
-            let p = PathBuf::from(p);
+        Self::yoldan_bul(std::env::var_os("KERVAN_BROWSER").map(PathBuf::from))
+    }
+
+    fn yoldan_bul(yol: Option<PathBuf>) -> Result<Self> {
+        if let Some(p) = yol {
             if p.is_file() {
                 return Ok(Self(p));
             }

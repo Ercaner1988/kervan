@@ -95,7 +95,7 @@ function satirSayisi(dosya: string[]): number {
 const olcum: Record<string, unknown> = {};
 
 // Rust hacmi
-const rustDosya = dosyalar("crates", ".rs");
+const rustDosya = [...dosyalar("crates", ".rs"), ...dosyalar("src", ".rs"), ...dosyalar("tests", ".rs")];
 olcum.rust = {
   dosya: rustDosya.length,
   satir: satirSayisi(rustDosya),
@@ -113,18 +113,21 @@ olcum.rust = {
 // Test sayısı
 let testSayisi = 0;
 let entegrasyonTesti = 0;
+let entegrasyonDosyasi = 0;
 for (const d of rustDosya) {
   const icerik = oku(path.join(KOK, d));
   if (!icerik) continue;
-  testSayisi += (icerik.match(/^\s*#\[(tokio::)?test\]/gm) ?? []).length;
-}
-for (const d of dosyalar(path.join("crates"), ".rs")) {
-  if (d.includes(`${path.sep}tests${path.sep}`)) entegrasyonTesti += 1;
+  const adet = (icerik.match(/^\s*#\[(?:tokio::)?test(?:\([^\]]*\))?\]/gm) ?? []).length;
+  if (d.split(path.sep).includes("tests")) {
+    entegrasyonDosyasi++;
+    entegrasyonTesti += adet;
+  } else testSayisi += adet;
 }
 
 olcum.test = {
   birim: testSayisi,
-  entegrasyon_dosyasi: entegrasyonTesti,
+  entegrasyon: entegrasyonTesti,
+  entegrasyon_dosyasi: entegrasyonDosyasi,
 };
 
 // Kapı altyapısı
@@ -191,7 +194,7 @@ olcum.sunucu = (() => {
 olcum.saglayici = (() => {
   const t = oku(path.join(KOK, "crates", "saglayici", "src", "saglayicilar.rs"));
   if (!t) return { var: false };
-  const adlar = [...t.matchAll(/^\s*p\(\s*\n?\s*"([a-z0-9-]+)"/gm)].map((m) => m[1]);
+  const adlar = [...t.matchAll(/^\s*(?:cf\(\s*)?p\(\s*"([^"]+)"/gm)].map((m) => m[1]);
   return { var: true, yerlesik: adlar };
 })();
 
@@ -224,18 +227,7 @@ olcum.git = (() => {
   };
 })();
 
-// Canlı yapılandırma (varsa) — yalnız bölüm başlıkları, değer okunmaz
-olcum.canli_yapilandirma = (() => {
-  const yol = "C:\\Users\\buzbe\\Desktop\\mcp-tools\\kervan\\kervan.toml";
-  const t = oku(yol);
-  if (!t) return { var: false, yol };
-  return {
-    var: true,
-    yol,
-    satir: t.split("\n").length,
-    bolumler: [...t.matchAll(/^\[+([^\]]+)\]+\s*$/gm)].map((m) => m[1]),
-  };
-})();
+olcum.ornek_yapilandirma = { var: varMi("kervan.toml.example") };
 
 // Çalışma durumu
 olcum.calisma = (() => {
@@ -304,12 +296,13 @@ function paydaHesapla(p: Varsayim["paydalar"][number]) {
     ust: agirlik ? ustToplam / agirlik : 0,
     agirlik,
     satirlar,
+    yeniden: p.yeniden,
   };
 }
 
 const paydalar = varsayim.paydalar.map(paydaHesapla);
 
-const veri = {
+export const veri = {
   uretim: new Date().toISOString(),
   kaynak: {
     varsayim: path.relative(KOK, VARSAYIM),
@@ -326,24 +319,26 @@ const veri = {
   olcmediklerim: varsayim.olcmediklerim,
 };
 
-fs.mkdirSync(path.dirname(CIKTI), { recursive: true });
-fs.writeFileSync(CIKTI, JSON.stringify(veri, null, 2), "utf-8");
+if (import.meta.main) {
+  fs.mkdirSync(path.dirname(CIKTI), { recursive: true });
+  fs.writeFileSync(CIKTI, JSON.stringify(veri, null, 2), "utf-8");
 
-// ---------------------------------------------------------------- ÖZET (stdout)
+  // ---------------------------------------------------------------- ÖZET (stdout)
 
-const b = (n: number) => n.toFixed(1);
-console.log(`Kervan panosu verisi yazıldı: ${path.relative(KOK, CIKTI)}`);
-console.log("");
-console.log("ÖLÇÜM");
-console.log(`  Rust           ${olcum.rust.dosya} dosya · ${(olcum.rust as any).satir} satır · ${(olcum.rust as any).crate} crate`);
-console.log(`  Test           ${(olcum.test as any).birim} birim · ${(olcum.test as any).entegrasyon_dosyasi} entegrasyon dosyası`);
-console.log(`  Kapı           ${(olcum.kapilar as any).betik} betik · ${(olcum.kapilar as any).test} test`);
-console.log(`  Mühür/mutant   ${(olcum.muhur as any).dosya ?? "?"} / ${(olcum.mutant as any).kural ?? "?"}`);
-console.log(`  Uçlar          ${(olcum.uclar as any).toplam} kayıt · ${(olcum.uclar as any).gercek} gerçek`);
-console.log(`  Strateji       ${(olcum.strateji as any).sayi}`);
-console.log(`  Git            ${(olcum.git as any).commit} commit · dal ${(olcum.git as any).dal} · kirli ${(olcum.git as any).kirli}`);
-console.log("");
-console.log("DEĞERLENDİRME (ağırlıklı, ölçüm değil)");
-for (const p of paydalar) {
-  console.log(`  ${p.ad.padEnd(28)} %${b(p.yuzde)}  (${b(p.alt)}–${b(p.ust)})  ağırlık ${p.agirlik}`);
+  const b = (n: number) => n.toFixed(1);
+  console.log(`Kervan panosu verisi yazıldı: ${path.relative(KOK, CIKTI)}`);
+  console.log("");
+  console.log("ÖLÇÜM");
+  console.log(`  Rust           ${rustDosya.length} dosya · ${(olcum.rust as any).satir} satır · ${(olcum.rust as any).crate} crate`);
+  console.log(`  Test           ${testSayisi} birim · ${entegrasyonTesti} entegrasyon (${entegrasyonDosyasi} dosya)`);
+  console.log(`  Kapı           ${(olcum.kapilar as any).betik} betik · ${(olcum.kapilar as any).test} test`);
+  console.log(`  Mühür/mutant   ${(olcum.muhur as any).dosya ?? "?"} / ${(olcum.mutant as any).kural ?? "?"}`);
+  console.log(`  Uçlar          ${(olcum.uclar as any).toplam} kayıt · ${(olcum.uclar as any).gercek} gerçek`);
+  console.log(`  Strateji       ${(olcum.strateji as any).sayi}`);
+  console.log(`  Git            ${(olcum.git as any).commit} commit · dal ${(olcum.git as any).dal} · kirli ${(olcum.git as any).kirli}`);
+  console.log("");
+  console.log("DEĞERLENDİRME (ağırlıklı, ölçüm değil)");
+  for (const p of paydalar) {
+    console.log(`  ${p.ad.padEnd(28)} %${b(p.yuzde)}  (${b(p.alt)}–${b(p.ust)})  ağırlık ${p.agirlik}`);
+  }
 }

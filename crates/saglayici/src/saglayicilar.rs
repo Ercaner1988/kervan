@@ -405,6 +405,21 @@ pub fn model_saglayicisi(model: &str, defter: &HashMap<String, Arc<Provider>>) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn oncelikli_saglayicilar_model_kodunu_korur() {
+        let d = defter();
+        for ad in ["gemini", "copilot", "copilot-m365", "kimi"] {
+            let p = &d[ad];
+            assert!(p.url.starts_with("https://"));
+            assert!(!p.selectors.prompt_input.trim().is_empty());
+            assert!(!p.selectors.response.trim().is_empty());
+            assert_eq!(
+                model_coz(&format!("kervan/{ad}/Işık"), &d),
+                Some((ad.into(), Some("Işık".into())))
+            );
+        }
+    }
+
     fn defter() -> HashMap<String, Arc<Provider>> {
         kayit_defteri(&HashMap::new())
     }

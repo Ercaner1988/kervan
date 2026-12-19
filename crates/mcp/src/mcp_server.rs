@@ -5,12 +5,16 @@
 //! Claude Desktop, Antigravity, Open-Notebook ve Cursor gibi harici yapay
 //! zeka araçlarının Kervan'a birleşik bir MCP aracı olarak bağlanmasını sağlar.
 //!
-//! Standart: JSON-RPC 2.0 (stdio & SSE uyumlu).
+//! Taşıma: stdio üzerinde satır ayrımlı JSON-RPC 2.0.
 
 use crate::compressor::{Compressor, SikistirmaSeviyesi};
 use crate::task_router::{AkilliRota, GorevRotaYapilandirmasi};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const ESKI_SURUM: &str = "2024-11-05";
+const YENI_SURUM: &str = "2025-06-18";
 
 /// MCP JSON-RPC 2.0 İstek Modeli.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +61,9 @@ pub struct McpAracTanimi {
 
 /// MCP Sunucu Motoru.
 pub struct McpSunucusu {
+    port: u16,
+    dosya_izni: bool,
+    yapili_sonuc: AtomicBool,
     sunucu_adi: &'static str,
     sunucu_surumu: &'static str,
     akilli_rota: AkilliRota,
@@ -65,6 +72,9 @@ pub struct McpSunucusu {
 impl Default for McpSunucusu {
     fn default() -> Self {
         Self {
+            port: 20129,
+            dosya_izni: false,
+            yapili_sonuc: AtomicBool::new(false),
             sunucu_adi: "kervan-mcp",
             sunucu_surumu: "0.1.0",
             akilli_rota: AkilliRota::yeni(GorevRotaYapilandirmasi::default()),
@@ -75,6 +85,87 @@ impl Default for McpSunucusu {
 impl McpSunucusu {
     pub fn yeni() -> Self {
         Self::default()
+    }
+
+    pub fn dosya_izni_ver(&mut self) {
+        self.dosya_izni = true;
+    }
+
+    pub fn port_ile(port: u16) -> Self {
+        Self {
+            port,
+            ..Self::default()
+        }
+    }
+
+    pub fn sorgula(&self, komut: &str) -> Result<String, &'static str> {
+        self.sorgula_json(komut).map(|veri| veri.to_string())
+    }
+
+    fn sorgula_json(&self, komut: &str) -> Result<Value, &'static str> {
+        let yol = match komut {
+            "durum" => "/kervan/durum",
+            "modeller" => "/v1/models",
+            _ => return Err("Bilinmeyen sorgu"),
+        };
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(std::time::Duration::from_secs(3)))
+            .build()
+            .into();
+        let mut yanit = agent
+            .get(format!("http://127.0.0.1:{}{}", self.port, yol))
+            .call()
+            .map_err(|_| "Yerel Kervan yanıt vermedi; --serve ve portu kontrol edin")?;
+        if yanit.status() != 200 {
+            return Err("Beklenmeyen HTTP durumu");
+        }
+        let hata = "Geçersiz Kervan yanıtı";
+        let veri: Value = yanit
+            .body_mut()
+            .with_config()
+            .limit(1048576)
+            .read_json()
+            .map_err(|_| hata)?;
+        if komut == "modeller" {
+            let liste = veri["data"].as_array().ok_or(hata)?;
+            let mut modeller = Vec::new();
+            for m in liste {
+                let id = m["id"].as_str().ok_or(hata)?;
+                if id.starts_with("kervan/")
+                    && id.chars().count() <= 256
+                    && !id.contains('@')
+                    && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+                    && !m["kilitli"].as_bool().ok_or(hata)?
+                {
+                    modeller.push(id);
+                }
+            }
+            return Ok(json!({"modeller": modeller}));
+        }
+        Self::durumu_suz(veri)
+    }
+
+    fn durumu_suz(mut veri: Value) -> Result<Value, &'static str> {
+        let hata = "Geçersiz Kervan yanıtı";
+        let alanlar = veri.as_object_mut().ok_or(hata)?;
+        alanlar.retain(|k, v| match k.as_str() {
+            "strateji" => v
+                .as_str()
+                .is_some_and(|s| kervan_havuz::router::RoutingStrategy::KAMUYA_ACIK.contains(&s)),
+            "kalan_yuzdeler" => v.as_array().is_some_and(|a| {
+                a.iter()
+                    .all(|n| n.as_f64().is_some_and(|x| (0.0..=100.0).contains(&x)))
+            }),
+            "ortalama_gecikme_ms" => v.is_null() || v.is_u64(),
+            "toplam_istek" | "basarili_istek" | "havuz_yuvalari" | "bagli_sekmeler" => v.is_u64(),
+            _ => false,
+        });
+        if alanlar.len() != 7 {
+            return Err(hata);
+        }
+        Ok(veri)
     }
 
     /// JSON-RPC 2.0 istek satırını işler ve yanıt JSON'unu üretir.
@@ -110,7 +201,7 @@ impl McpSunucusu {
         };
 
         let yanit_sonucu = match istek.method.as_str() {
-            "initialize" => self.isle_initialize(),
+            "initialize" => self.isle_initialize(istek.params.as_ref()),
             "ping" => Ok(json!({})),
             "tools/list" => self.isle_tools_list(),
             "tools/call" => self.isle_tools_call(istek.params.unwrap_or(Value::Null)),
@@ -141,9 +232,12 @@ impl McpSunucusu {
         }
     }
 
-    fn isle_initialize(&self) -> Result<Value, McpHataDetay> {
+    fn isle_initialize(&self, params: Option<&Value>) -> Result<Value, McpHataDetay> {
+        let istenen = params.and_then(|v| v["protocolVersion"].as_str());
+        let yeni = istenen.is_some_and(|s| s != ESKI_SURUM);
+        self.yapili_sonuc.store(yeni, Ordering::Relaxed);
         Ok(json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": if yeni { YENI_SURUM } else { ESKI_SURUM },
             "capabilities": {
                 "tools": {
                     "listChanged": false
@@ -157,10 +251,10 @@ impl McpSunucusu {
     }
 
     fn isle_tools_list(&self) -> Result<Value, McpHataDetay> {
-        let araclar = vec![
+        let mut araclar = vec![
             McpAracTanimi {
                 name: "kervan_modeller".to_string(),
-                description: "Kervan'da aktif tüm sağlayıcıları ve 2026 amiral modellerini listeler.".to_string(),
+                description: "Yerel katalogdaki kilitsiz ve hesaba özel olmayan model kimliklerini listeler.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {}
@@ -208,7 +302,7 @@ impl McpSunucusu {
             },
             McpAracTanimi {
                 name: "kervan_durum".to_string(),
-                description: "Kervan oturum havuzu, hız bekçisi ve sistem sağlığı telemetrisini döner.".to_string(),
+                description: "Yerel yönlendirme, istek, gecikme, havuz ve kota özetini döndürür.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {}
@@ -216,9 +310,40 @@ impl McpSunucusu {
             },
         ];
 
-        Ok(json!({
-            "tools": araclar
-        }))
+        araclar.retain(|a| self.dosya_izni || a.name != "kervan_yerel_dosya");
+        let yeni = self.yapili_sonuc.load(Ordering::Relaxed);
+        let araclar: Vec<Value> = araclar
+            .into_iter()
+            .map(|arac| {
+                let mut veri = json!(arac);
+                if yeni && let Some(sema) = Self::cikti_semasi(&arac.name) {
+                    veri["outputSchema"] = sema;
+                }
+                veri
+            })
+            .collect();
+        Ok(json!({"tools": araclar}))
+    }
+
+    fn cikti_semasi(ad: &str) -> Option<Value> {
+        let sayac = json!({"type":"integer", "minimum":0});
+        let alanlar = match ad {
+            "kervan_durum" => json!({
+                "strateji":{"type":"string", "enum": kervan_havuz::router::RoutingStrategy::KAMUYA_ACIK},
+                "toplam_istek":sayac,
+                "basarili_istek":sayac,
+                "ortalama_gecikme_ms":{"type":["integer","null"], "minimum":0},
+                "havuz_yuvalari":sayac,
+                "bagli_sekmeler":sayac,
+                "kalan_yuzdeler":{"type":"array", "items":{"type":"number", "minimum":0, "maximum":100}}
+            }),
+            "kervan_modeller" => json!({"modeller":{"type":"array", "items":{"type":"string"}}}),
+            _ => return None,
+        };
+        let gerekli: Vec<_> = alanlar.as_object()?.keys().collect();
+        Some(
+            json!({"type":"object", "properties":alanlar, "required":gerekli, "additionalProperties":false}),
+        )
     }
 
     fn isle_tools_call(&self, params: Value) -> Result<Value, McpHataDetay> {
@@ -234,24 +359,6 @@ impl McpSunucusu {
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
 
         let metin_sonuc = match name {
-            "kervan_modeller" => {
-                let saglayicilar = [
-                    ("gemini", "Google Gemini Web"),
-                    ("deepseek", "DeepSeek Web"),
-                    ("chatgpt", "ChatGPT Web"),
-                    ("qwen", "Alibaba Qwen Web"),
-                    ("kimi", "Moonshot Kimi Web"),
-                    ("copilot", "Microsoft Copilot"),
-                    ("perplexity", "Perplexity"),
-                    ("mistral", "Mistral AI"),
-                    ("z.ai", "Zhipu AI"),
-                ];
-                let mut liste = Vec::new();
-                for (kod, ad) in saglayicilar {
-                    liste.push(format!("• {}: {}", kod, ad));
-                }
-                format!("Kervan'a Bağlı Sağlayıcılar:\n{}", liste.join("\n"))
-            }
             "kervan_gorev_rotala" => {
                 let istem = args.get("istem").and_then(|i| i.as_str()).unwrap_or("");
                 let hedef = self.akilli_rota.cozumle("auto", "auto", istem);
@@ -282,7 +389,7 @@ impl McpSunucusu {
                     sonuc.tahmini_tasarruf_token
                 )
             }
-            "kervan_yerel_dosya" => {
+            "kervan_yerel_dosya" if self.dosya_izni => {
                 let eylem = args.get("eylem").and_then(|e| e.as_str()).unwrap_or("");
                 let hedef = args.get("hedef").and_then(|h| h.as_str()).unwrap_or("");
                 let icerik = args.get("icerik").and_then(|c| c.as_str()).unwrap_or("");
@@ -311,11 +418,19 @@ impl McpSunucusu {
                     _ => format!("Geçersiz eylem: {}", eylem),
                 }
             }
-            "kervan_durum" => {
-                format!(
-                    "Kervan Sistem Durumu:\n• MCP Sunucusu: Çevrimiçi (v{})\n• Akıllı Rota: Aktif\n• Çift Yönlü Tercüman: Hazır\n• Throughput Bekçisi: Hazır",
-                    self.sunucu_surumu
-                )
+            "kervan_modeller" | "kervan_durum" => {
+                return match self.sorgula_json(name.trim_start_matches("kervan_")) {
+                    Ok(veri) => {
+                        let mut sonuc = json!({"content":[{"type":"text","text":veri.to_string()}],"isError":false});
+                        if self.yapili_sonuc.load(Ordering::Relaxed) {
+                            sonuc["structuredContent"] = veri;
+                        }
+                        Ok(sonuc)
+                    }
+                    Err(hata) => {
+                        Ok(json!({"content":[{"type":"text","text":hata}],"isError":true}))
+                    }
+                };
             }
             bilinmeyen => {
                 return Err(McpHataDetay {
@@ -343,6 +458,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn durum_hassas_metin_ve_gecersiz_kotayi_reddeder() {
+        let mut v = json!({"strateji":"Şule", "kalan_yuzdeler":[50], "toplam_istek":1, "basarili_istek":1, "ortalama_gecikme_ms":null, "havuz_yuvalari":1, "bagli_sekmeler":0});
+        assert!(McpSunucusu::durumu_suz(v.clone()).is_err());
+        v["strateji"] = json!("auto");
+        assert!(McpSunucusu::durumu_suz(v.clone()).is_ok());
+        v["kalan_yuzdeler"] = json!([101]);
+        assert!(McpSunucusu::durumu_suz(v).is_err());
+    }
+
+    #[test]
     fn test_mcp_initialize() {
         let sunucu = McpSunucusu::yeni();
         let istek = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
@@ -361,6 +486,10 @@ mod tests {
         let yanit: Value = serde_json::from_str(&yanit_str).unwrap();
 
         let tools = yanit["result"]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|t| t["name"] == "kervan_yerel_dosya"));
+        let istek = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kervan_yerel_dosya","arguments":{}}}"#;
+        let v: Value = serde_json::from_str(&sunucu.isle_istek(istek).unwrap()).unwrap();
+        assert_eq!(v["error"]["code"], -32601);
         assert!(tools.iter().any(|t| t["name"] == "kervan_modeller"));
         assert!(tools.iter().any(|t| t["name"] == "kervan_gorev_rotala"));
         assert!(tools.iter().any(|t| t["name"] == "kervan_sikistir"));

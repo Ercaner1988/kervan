@@ -360,8 +360,9 @@ fn yarim_metin_saklanir() {
 /// Bulunamayan tarayici sessizce baska bir seye dusmemeli.
 #[test]
 fn eksik_tarayici_acik_hata_verir() {
-    unsafe { std::env::set_var("KERVAN_BROWSER", "C:\\olmayan\\tarayici.exe") };
-    let r = BrowserBinary::discover();
-    unsafe { std::env::remove_var("KERVAN_BROWSER") };
-    assert!(r.is_err(), "olmayan yol icin hata bekleniyordu");
+    let yol = std::env::temp_dir()
+        .join("Işık")
+        .join("olmayan-tarayıcı.exe");
+    let hata = BrowserBinary::yoldan_bul(Some(yol)).err().unwrap();
+    assert!(hata.to_string().contains("Işık"));
 }

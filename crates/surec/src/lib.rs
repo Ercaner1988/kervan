@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 /// Basarisiz olursa program DURMAZ: bu bir emniyet agi, isin kendisi degil.
 /// Ag kurulamadiysa soyleyip devam etmek, ag yok diye calismamaktan iyidir.
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "Windows Job Object API çağrıları")]
 pub fn agaci_bagla() {
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::System::JobObjects::{
@@ -48,6 +49,8 @@ pub fn agaci_bagla() {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+    // SAFETY: Varsayılan nesne ve güvenlik öznitelikleri için null geçerli.
+    // Ayar yapısı sıfırla başlatılabilir ve çağrıya doğru tür boyutuyla verilir.
     unsafe {
         let is = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if is.is_null() {
@@ -233,8 +236,11 @@ mod win {
     /// (pid, ust pid, exe adi).
     pub(super) type Satir = (u32, u32, String);
 
+    #[expect(unsafe_code, reason = "Windows ToolHelp süreç anlık görüntüsü")]
     pub(super) fn surecler() -> Vec<Satir> {
         let mut sonuc = Vec::new();
+        // SAFETY: Geçersiz tutamaç kullanılmaz. Yapı API için başlatılır ve
+        // boyutu belirtilir; açık anlık görüntü sonunda bir kez kapatılır.
         unsafe {
             let anlik = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if anlik == INVALID_HANDLE_VALUE {
@@ -259,46 +265,107 @@ mod win {
         sonuc
     }
 
+    #[cfg(test)]
+    #[test]
+    fn komut_satiri_mevcut_surecten_okunur() {
+        let komut = komut_satiri(std::process::id()).expect("Kendi süreç komut satırı okunmalı");
+        let exe = std::env::current_exe().unwrap();
+        assert!(komut.contains(exe.file_name().unwrap().to_str().unwrap()));
+    }
+
     /// Bir surecin komut satiri; okunamazsa `None`.
+    #[expect(unsafe_code, reason = "Windows NT süreç sorgusu ve tutamaç ömrü")]
     pub fn komut_satiri(pid: u32) -> Option<String> {
-        unsafe {
+        let mut tampon = Box::new(KomutTamponu::default());
+        let mut donen = 0;
+        // SAFETY: PID değer olarak geçer. API, hizalı ve yazılabilir tamponun
+        // boyutunu ve geçerli bir çıktı işaretçisini alır. Tutamaç burada kapanır.
+        let durum = unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if h.is_null() {
                 return None;
             }
-            // 32 KiB metin: Firefox `-contentproc` satirlari uzun ama bu sinirin
-            // altinda. Yetmezse API hata verir, sessizce kirpilmis metin vermez.
-            let metin_kapasite = 32 * 1024usize;
-            let boy = std::mem::size_of::<UNICODE_STRING>() + metin_kapasite * 2;
-            let mut tampon = vec![0u8; boy];
-            let us = tampon.as_mut_ptr() as *mut UNICODE_STRING;
-            (*us).Length = 0;
-            (*us).MaximumLength = (metin_kapasite * 2) as u16;
-            (*us).Buffer = tampon
-                .as_mut_ptr()
-                .add(std::mem::size_of::<UNICODE_STRING>()) as *mut u16;
-            let mut donen: u32 = 0;
             let durum = NtQueryInformationProcess(
                 h,
                 ProcessCommandLineInformation,
-                tampon.as_mut_ptr() as *mut _,
-                tampon.len() as u32,
+                std::ptr::from_mut(tampon.as_mut()).cast(),
+                std::mem::size_of::<KomutTamponu>() as u32,
                 &mut donen,
             );
             CloseHandle(h);
-            if durum < 0 {
-                return None;
-            }
-            let us = tampon.as_ptr() as *const UNICODE_STRING;
-            let uzunluk = (*us).Length as usize / 2;
-            if (*us).Buffer.is_null() || uzunluk == 0 {
-                return None;
-            }
-            Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                (*us).Buffer,
-                uzunluk,
-            )))
+            durum
+        };
+        if durum < 0 {
+            return None;
         }
+        tampon.oku(donen)
+    }
+
+    #[repr(C)]
+    struct KomutTamponu {
+        baslik: UNICODE_STRING,
+        metin: [u16; 32 * 1024],
+    }
+
+    impl Default for KomutTamponu {
+        fn default() -> Self {
+            Self {
+                baslik: UNICODE_STRING {
+                    Length: 0,
+                    MaximumLength: 0,
+                    Buffer: std::ptr::null_mut(),
+                },
+                metin: [0; 32 * 1024],
+            }
+        }
+    }
+
+    impl KomutTamponu {
+        fn oku(&self, donen: u32) -> Option<String> {
+            use std::mem::{offset_of, size_of};
+            let yazilan = (donen as usize).checked_sub(offset_of!(Self, metin))?;
+            if yazilan > size_of::<Self>() - offset_of!(Self, metin) {
+                return None;
+            }
+            let bayt = self.baslik.Length as usize;
+            if bayt == 0 || bayt > self.baslik.MaximumLength as usize || !bayt.is_multiple_of(2) {
+                return None;
+            }
+            // İşletim sisteminin döndürdüğü işaretçi hiç dereference edilmez.
+            // Yalnız kendi UTF-16 alanımız içindeki bir konumu seçmek için okunur.
+            let konum = self
+                .baslik
+                .Buffer
+                .addr()
+                .checked_sub(self.metin.as_ptr().addr())?;
+            let son = konum.checked_add(bayt)?;
+            if !konum.is_multiple_of(2) || son > yazilan {
+                return None;
+            }
+            Some(String::from_utf16_lossy(
+                self.metin.get(konum / 2..son / 2)?,
+            ))
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn komut_tamponu_yalniz_yazilan_utf16_alanini_okur() {
+        use std::mem::offset_of;
+        let mut tampon = Box::new(KomutTamponu::default());
+        let yazi: Vec<u16> = "Işık".encode_utf16().collect();
+        tampon.metin[1..1 + yazi.len()].copy_from_slice(&yazi);
+        tampon.baslik.Buffer = tampon.metin.as_mut_ptr().wrapping_add(1);
+        tampon.baslik.Length = (yazi.len() * 2) as u16;
+        tampon.baslik.MaximumLength = tampon.baslik.Length;
+        let donen = (offset_of!(KomutTamponu, metin) + (1 + yazi.len()) * 2) as u32;
+        assert_eq!(tampon.oku(donen).as_deref(), Some("Işık"));
+        assert_eq!(tampon.oku(donen - 2), None);
+        tampon.baslik.Length -= 1;
+        assert_eq!(tampon.oku(donen), None);
+        tampon.baslik.Length = 2;
+        tampon.baslik.Buffer = std::ptr::null_mut();
+        assert_eq!(tampon.oku(donen), None);
     }
 
     fn tarayici_mi(exe: &str, adlar: &[&str]) -> bool {
@@ -360,11 +427,17 @@ mod win {
     /// kimse yok; tarayici "oturumu kaydet?" gibi modal bir soru acarsa surec asili
     /// kalir ve supurme ise yaramaz. Job object da ayni sertlikte oldurur. Bu
     /// profiller otomasyon profilidir, icinde insanin kaydedecek isi yoktur.
+    #[expect(
+        unsafe_code,
+        reason = "Windows süreç sonlandırma ve bekleme API çağrıları"
+    )]
     pub fn oldur(pid: u32) -> Result<(), String> {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::{
             PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
         };
+        // SAFETY: Yalnız gerekli haklarla açılan, null olmayan süreç tutamacı
+        // kullanılır. Her dönüş yolunda tam bir kez kapatılır.
         unsafe {
             let h = OpenProcess(
                 PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,

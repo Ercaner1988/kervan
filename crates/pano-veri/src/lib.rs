@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HesapDurumu {
+    Bagli,
+    Duraklatildi,
+    Bekliyor { kalan_dk: u32 },
     Hazir,
     KotaBekliyor { kalan_dk: u32 },
     GirisGerekli,
@@ -23,6 +26,8 @@ pub struct HesapOzeti {
     pub saglayicilar: Vec<String>,
     pub durum: HesapDurumu,
     pub saatlik_tavan: u32,
+    #[serde(default)]
+    pub tavan_biliniyor: bool,
     pub kota_penceresi: String,
 }
 

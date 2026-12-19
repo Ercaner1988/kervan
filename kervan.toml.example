@@ -19,12 +19,16 @@ hourly_cap = 30       # hesap başına saatlik tavan; 0 = sınırsız (önerilme
 #
 # DİKKAT — 20 ad kabul edilir; üretimde sırayı fiilen değiştiren adlar:
 #   weighted, round-robin, p2c, random, strict-random, least-used, lkgp,
-#   reset-aware, reset-window, headroom, quota-weighted.
+#   reset-aware, reset-window, headroom, quota-weighted, auto.
+# auto: Kervan'a özgü hesap sırası; kalan kota, başarı oranı ve gecikme.
+# Bilinmeyen kota %50 ağırlık alır. Dolu hedefler ve açık devreler elenir.
+# Hazır ve uygun konuşma sabiti korunur.
 # Sırayı değiştirmeyenler:
 #   - uyarısız ama etkisiz: cost-optimized, context-optimized (fiyat/bağlam
 #     tablosu üretimde boş); priority, fill-first, context-relay (çekirdek
 #     sırayı dokunmaz; üretimde aday listesi zaten alfabetik gelir)
-#   - taşınmadı (açılışta uyarı basılır): auto, cache-optimized, fusion, pipeline
+
+#   - taşınmadı (açılışta uyarı basılır): cache-optimized, fusion, pipeline
 #
 # KOTA DUYARLI DÖRT STRATEJİ (`reset-aware`, `reset-window`, `headroom`,
 # `quota-weighted`) SİNYAL İSTER. Sinyal `[kota]` tavanlarından üretilir:

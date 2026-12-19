@@ -18,7 +18,7 @@ use kervan_secim::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -322,7 +322,7 @@ fn oge_listesi(ogeler: &[OgeDurum]) -> String {
 
 /// Sekme anahtarı. Profil adı `:` içerebildiği için ayırıcı ilk `:`dir.
 pub fn hesap_anahtari(provider: &str, profile: &str) -> String {
-    format!("{provider}:{profile}")
+    format!("{provider}:{}", profile.trim())
 }
 
 /// Zaman aşımında elde kalan yarım yanıt. Üretim `Durdur` ile kesildiği için
@@ -416,6 +416,7 @@ pub struct EklentiHub {
     /// dilimin kapatmayı vaat ettiği "sessiz yanlış model" arızasının ta
     /// kendisidir; kilit seçim + istem + yanıtı tek kritik bölgeye alır.
     kilits: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    kota_izinleri: Arc<Mutex<HashMap<String, Weak<()>>>>,
 }
 
 impl Default for EklentiHub {
@@ -428,6 +429,7 @@ impl Default for EklentiHub {
             durumlar: Arc::new(Mutex::new(HashMap::new())),
             token: Arc::new(rastgele_token()),
             kilits: Arc::new(Mutex::new(HashMap::new())),
+            kota_izinleri: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -474,6 +476,23 @@ impl EklentiHub {
             .clone()
     }
 
+    /// Kota okuması ile sonuç kaydı arasında bu profilde ikinci Auto denemesi başlatılmaz.
+    /// `Arc` bırakılınca izin biter; sekme yeniden bağlansa da kullanılan izin değişmez.
+    pub async fn kota_izni_al(&self, saglayici: &str, profil: &str) -> Option<Arc<()>> {
+        if profil.trim().is_empty() {
+            return None;
+        }
+        let anahtar = hesap_anahtari(saglayici, profil);
+        let mut izinler = self.kota_izinleri.lock().await;
+        izinler.retain(|_, izin| izin.strong_count() != 0);
+        if izinler.get(&anahtar).and_then(Weak::upgrade).is_some() {
+            return None;
+        }
+        let izin = Arc::new(());
+        izinler.insert(anahtar, Arc::downgrade(&izin));
+        Some(izin)
+    }
+
     /// Yeni bir sekme bağlandığında kaydeder. Aynı `provider:profile` yeniden
     /// bağlanırsa (sayfa yenileme) eski kaydın yerine geçer; sayaç korunur.
     pub async fn sekme_kaydet(
@@ -482,6 +501,10 @@ impl EklentiHub {
         profile: String,
         gonderici: mpsc::Sender<GidenMesaj>,
     ) {
+        let profile = profile.trim().to_owned();
+        if profile.is_empty() {
+            return;
+        }
         let anahtar = hesap_anahtari(&provider, &profile);
         let mut map = self.sekmeler.lock().await;
         // Yalnız YENİ kayıt duyurulur: 10 sn'lik tarama aynı sekmeyi yeniden
@@ -633,8 +656,11 @@ impl EklentiHub {
                 "'{provider}' için bağlı bir eklenti sekmesi bulunamadı. Tarayıcıda ilgili sayfa açık mı?"
             );
         }
-        if let Some(istenen) = istenen.filter(|p| !p.trim().is_empty()) {
-            let aranan = hesap_anahtari(provider, istenen.trim());
+        if let Some(istenen) = istenen {
+            if istenen.trim().is_empty() {
+                bail!("Eklenti profili boş olamaz");
+            }
+            let aranan = hesap_anahtari(provider, istenen);
             let Some((_, gonderici, profile)) = adaylar.iter().find(|(k, _, _)| **k == aranan)
             else {
                 let mut mevcut: Vec<String> = adaylar
