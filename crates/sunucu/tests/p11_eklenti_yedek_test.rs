@@ -87,11 +87,15 @@ fn istemci() -> ureq::Agent {
 }
 
 fn istek(addr: std::net::SocketAddr) -> Result<Value, u16> {
+    istek_model(addr, "kervan/gemini")
+}
+
+fn istek_model(addr: std::net::SocketAddr, model: &str) -> Result<Value, u16> {
     match istemci()
         .post(&format!("http://{addr}/v1/chat/completions"))
         .header("Content-Type", "application/json")
         .send_json(json!({
-            "model": "kervan/gemini",
+            "model": model,
             "messages": [{"role": "user", "content": "merhaba"}]
         })) {
         Ok(r) => Ok(r.into_body().read_json().expect("gecerli JSON")),
@@ -522,4 +526,228 @@ async fn auto_bos_aday_listesinde_profilsiz_eklenti_denemesi_yapmaz() {
         yanit["error"]["message"],
         "kullanilabilir saglayici bulunamadi"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acik_profil_istegi_beklerken_auto_ayni_profile_gonderilmez() {
+    let st = durum_kur(
+        Duration::from_secs(5),
+        kervan_sunucu::config::Kota {
+            tavan_5saat_istek: Some(1),
+            ..Default::default()
+        },
+    );
+    *st.router.strategy.write().await = kervan_sunucu::router::RoutingStrategy::Auto;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    st.eklenti_hub
+        .sekme_kaydet("gemini".into(), "Işık".into(), tx)
+        .await;
+    let addr = sunucu_ac(st.clone()).await;
+
+    let ilk = tokio::task::spawn_blocking(move || istek_model(addr, "kervan/gemini@Işık"));
+    let Some(GidenMesaj::Sor {
+        id: ilk_id,
+        profile,
+        ..
+    }) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+    else {
+        panic!("açık profil isteği eklentiye ulaşmadı");
+    };
+    assert_eq!(profile.as_deref(), Some("Işık"));
+
+    let mut ikinci = tokio::task::spawn_blocking(move || istek_model(addr, "auto"));
+    let erken = tokio::time::timeout(Duration::from_secs(2), &mut ikinci).await;
+
+    st.eklenti_hub
+        .mesaji_isle(GelenMesaj::Parca {
+            id: ilk_id,
+            delta: "Işık yanıtı".into(),
+            done: true,
+        })
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), ilk)
+            .await
+            .expect("açık profil isteği bitmeli")
+            .unwrap()
+            .is_ok()
+    );
+
+    let mut gec_sor = false;
+    if erken.is_err() {
+        if let Ok(Some(GidenMesaj::Sor { id, .. })) =
+            tokio::time::timeout(Duration::from_secs(3), rx.recv()).await
+        {
+            gec_sor = true;
+            st.eklenti_hub
+                .mesaji_isle(GelenMesaj::Parca {
+                    id,
+                    delta: "geç yanıt".into(),
+                    done: true,
+                })
+                .await;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), ikinci).await;
+    }
+
+    assert!(
+        erken.is_ok(),
+        "Auto, açık profil isteği beklerken 2 sn içinde 503 dönmedi"
+    );
+    assert!(
+        matches!(erken.unwrap(), Ok(Err(503))),
+        "Auto eldeki tek aday meşgulken 503 dönmeli"
+    );
+    assert!(!gec_sor, "Auto aynı profile yeni üst çağrı yaptı");
+    assert!(rx.try_recv().is_err(), "Auto aynı profile Sor göndermemeli");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saglayici_only_basari_deftere_islenir_ve_sonraki_auto_503_doner() {
+    let st = durum_kur(
+        Duration::from_secs(5),
+        kervan_sunucu::config::Kota {
+            tavan_5saat_istek: Some(1),
+            ..Default::default()
+        },
+    );
+    *st.router.strategy.write().await = kervan_sunucu::router::RoutingStrategy::Auto;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    st.eklenti_hub
+        .sekme_kaydet("gemini".into(), "Işık".into(), tx)
+        .await;
+    let addr = sunucu_ac(st.clone()).await;
+
+    let ilk = tokio::task::spawn_blocking(move || istek_model(addr, "kervan/gemini"));
+    let Some(GidenMesaj::Sor {
+        id,
+        provider,
+        profile,
+        ..
+    }) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+    else {
+        panic!("sağlayıcı-only istek eklentiye ulaşmadı");
+    };
+    assert_eq!(provider, "gemini");
+    assert_eq!(profile.as_deref(), Some("Işık"));
+    st.eklenti_hub
+        .mesaji_isle(GelenMesaj::Parca {
+            id,
+            delta: "Işık yanıtı".into(),
+            done: true,
+        })
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), ilk)
+            .await
+            .expect("sağlayıcı-only istek bitmeli")
+            .unwrap()
+            .is_ok()
+    );
+
+    let kota: Value = tokio::task::spawn_blocking(move || {
+        istemci()
+            .get(&format!("http://{addr}/kota"))
+            .call()
+            .unwrap()
+            .into_body()
+            .read_json()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let hesaplar = kota["hesaplar"].as_array().unwrap();
+    let satir = hesaplar
+        .iter()
+        .find(|s| s["hesap"] == "Işık" && s["saglayici"] == "gemini")
+        .expect("Işık/gemini /kota özetinde bulunmalı");
+    assert_eq!(
+        satir["kullanim"]["toplam"], 1,
+        "sağlayıcı-only başarı seçilen profile deftere işlenmeli: {satir}"
+    );
+    assert_eq!(
+        satir["kullanim"]["son_saat"], 1,
+        "seçilen profilin tüketimi defterde görünmeli: {satir}"
+    );
+
+    let ikinci = tokio::task::spawn_blocking(move || istek_model(addr, "auto"));
+    let auto = tokio::time::timeout(Duration::from_secs(2), ikinci).await;
+    assert!(
+        matches!(auto, Ok(Ok(Err(503)))),
+        "tek hak tükendikten sonra Auto 503 dönmeli: {auto:?}"
+    );
+    assert!(rx.try_recv().is_err(), "Auto yeni üst çağrı yapmamalı");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn profilsiz_istek_dolu_a_yerine_hazir_b_profiline_gider() {
+    let st = durum_kur(
+        Duration::from_secs(5),
+        kervan_sunucu::config::Kota {
+            tavan_5saat_istek: Some(1),
+            ..Default::default()
+        },
+    );
+    let (tx_a, mut rx_a) = tokio::sync::mpsc::channel(4);
+    let (tx_b, mut rx_b) = tokio::sync::mpsc::channel(4);
+    st.eklenti_hub
+        .sekme_kaydet("gemini".into(), "A".into(), tx_a)
+        .await;
+    st.eklenti_hub
+        .sekme_kaydet("gemini".into(), "B".into(), tx_b)
+        .await;
+    st.defter
+        .yaz("A", "gemini", kervan_saglayici::kota::Sonuc::Basari, None)
+        .await;
+    let addr = sunucu_ac(st.clone()).await;
+
+    let ilk = tokio::task::spawn_blocking(move || istek_model(addr, "kervan/gemini"));
+    let mesaj_b = tokio::time::timeout(Duration::from_secs(2), rx_b.recv()).await;
+    let Ok(Some(GidenMesaj::Sor {
+        id,
+        provider,
+        profile,
+        ..
+    })) = mesaj_b
+    else {
+        let sonuc = tokio::time::timeout(Duration::from_secs(2), ilk).await;
+        panic!("profilsiz istek hazır B profiline ulaşmadı: rx_b={mesaj_b:?}, sonuc={sonuc:?}");
+    };
+    assert_eq!(provider, "gemini");
+    assert_eq!(profile.as_deref(), Some("B"));
+    st.eklenti_hub
+        .mesaji_isle(GelenMesaj::Parca {
+            id,
+            delta: "B yanıtı".into(),
+            done: true,
+        })
+        .await;
+    let yanit = tokio::time::timeout(Duration::from_secs(3), ilk)
+        .await
+        .expect("profilsiz istek bitmeli")
+        .unwrap();
+    assert!(
+        yanit.is_ok(),
+        "profilsiz istek B profilinde başarılı olmalı: {yanit:?}"
+    );
+    assert!(
+        rx_a.try_recv().is_err(),
+        "defter kotası dolu A profiline Sor gitmemeli"
+    );
+
+    let acik_a = tokio::task::spawn_blocking(move || istek_model(addr, "kervan/gemini@A"));
+    let sonuc_a = tokio::time::timeout(Duration::from_secs(2), acik_a).await;
+    assert!(
+        matches!(sonuc_a, Ok(Ok(Err(429)))),
+        "açık A kotası doluyken 429 dönmeli: {sonuc_a:?}"
+    );
+    assert!(
+        rx_a.try_recv().is_err(),
+        "açık A için üst çağrı yapılmamalı"
+    );
+    assert!(rx_b.try_recv().is_err(), "açık A isteği B'ye gitmemeli");
 }

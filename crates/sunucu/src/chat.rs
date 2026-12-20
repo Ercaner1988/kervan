@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::rest::rest_denemesi;
+use crate::rest::{rest_auto_denemesi, rest_denemesi};
 use crate::server::{
     AppState, Message, TOHUM_AZAMI, hata, hesap_kota_tavanlari, konusma_izi,
     kota_anlik_goruntuleri, kota_goruntusu, model_kimligi, simdi, son_kullanici_mesaji,
@@ -484,24 +484,17 @@ pub(crate) async fn chat(
                     hesaplar.contains(&crate::eklenti::hesap_anahtari(ad, profil))
                 })
         });
-        let sonuc = if let Some(hedef) = st.rest_hedefleri.get(ad).cloned() {
-            rest_denemesi(&st, &hedef, &raw_val, None, req.stream).await
+        let sonuc = if let Some(hedef) = st.rest_hedefleri.get(ad) {
+            let Some(sonuc) = rest_auto_denemesi(&st, hedef, &raw_val, req.stream).await else {
+                continue;
+            };
+            sonuc
         } else if let Some(profil) = web_profili {
             if sabit_profil.as_deref().is_some_and(|p| p != profil) {
                 continue;
             }
-            let tavanlar = hesap_kota_tavanlari(&st.kota_ayar);
-            let _izin = if tavanlar.iter().any(Option::is_some) {
-                let Some(izin) = st.eklenti_hub.kota_izni_al(ad, profil).await else {
-                    continue;
-                };
-                let guncel = kota_goruntusu(&st, profil, ad, tavanlar).await;
-                if kervan_havuz::kota_duyarli::kalan_yuzde(Some(&guncel)) == 0.0 {
-                    continue;
-                }
-                Some(izin)
-            } else {
-                None
+            let Ok(_izin) = hesap_kota_izni(&st, ad, profil).await else {
+                continue;
             };
             let secim = SecimIstegi {
                 hesap: Some(profil.into()),
@@ -540,9 +533,18 @@ pub(crate) async fn chat(
                 }
                 diger => diger,
             }
-        } else if akilli && hedef.connection_id.is_none() {
-            continue;
         } else {
+            let _izin = if akilli {
+                let Some(profil) = hedef.connection_id.as_deref() else {
+                    continue;
+                };
+                let Ok(izin) = hesap_kota_izni(&st, ad, profil).await else {
+                    continue;
+                };
+                izin
+            } else {
+                None
+            };
             havuz_denemesi(&st, ad, &req, &istem, &yonerge, &gonderilecek_istem, &secim).await
         };
 
@@ -566,6 +568,36 @@ pub(crate) async fn chat(
     })
 }
 
+async fn hesap_kota_izni(
+    st: &Arc<AppState>,
+    saglayici: &str,
+    profil: &str,
+) -> Result<Option<Arc<()>>, StatusCode> {
+    let tavanlar = hesap_kota_tavanlari(&st.kota_ayar);
+    if tavanlar.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let izin = st
+        .eklenti_hub
+        .kota_izni_al(saglayici, profil)
+        .await
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let guncel = kota_goruntusu(st, profil, saglayici, tavanlar).await;
+    if kervan_havuz::kota_duyarli::kalan_yuzde(Some(&guncel)) == 0.0 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    Ok(Some(izin))
+}
+
+fn hesap_kota_hatasi(kod: StatusCode) -> Response {
+    let mesaj = if kod == StatusCode::TOO_MANY_REQUESTS {
+        "Hesap kotası dolu"
+    } else {
+        "Hesapta başka bir istek sürüyor"
+    };
+    hata(kod, mesaj)
+}
+
 /// Eklenti sekmesi üzerinden tek deneme. Yanıt kotaysa bu model yanıtı değildir:
 /// 429 döner, sağlayıcı sağlıksız işaretlenir ve yedek deneme sıradaki adaya geçer.
 #[allow(
@@ -579,6 +611,47 @@ async fn eklenti_denemesi(
     req: &ChatRequest,
     secim: &SecimIstegi,
 ) -> Result<Response, (Response, bool)> {
+    let (profil, _izin) = if let Some(profil) = secim.hesap.as_deref() {
+        let profil = profil.trim().to_owned();
+        // Auto izni aday döngüsünde alır. Açık seçim aynı izni kullanır.
+        let izin = if secim.kesin {
+            None
+        } else {
+            hesap_kota_izni(st, saglayici, &profil)
+                .await
+                .map_err(|kod| (hesap_kota_hatasi(kod), false))?
+        };
+        (profil, izin)
+    } else {
+        let adaylar = st.eklenti_hub.profil_adaylari(saglayici).await;
+        if adaylar.is_empty() {
+            return Err((
+                hata(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Bağlı eklenti sekmesi bulunamadı",
+                ),
+                true,
+            ));
+        }
+        let mut secilen = None;
+        let mut red = StatusCode::TOO_MANY_REQUESTS;
+        for aday in adaylar {
+            match hesap_kota_izni(st, saglayici, &aday).await {
+                Ok(izin) => {
+                    secilen = Some((aday, izin));
+                    break;
+                }
+                Err(kod) if kod == StatusCode::SERVICE_UNAVAILABLE => red = kod,
+                Err(_) => {}
+            }
+        }
+        secilen.ok_or_else(|| {
+            (
+                hesap_kota_hatasi(red),
+                red == StatusCode::SERVICE_UNAVAILABLE,
+            )
+        })?
+    };
     println!(
         "[{}] istek Kervan Eklentisi uzerinden iletiliyor ({} karakter)",
         saglayici,
@@ -603,7 +676,7 @@ async fn eklenti_denemesi(
         .eklenti_hub
         .sor_secimli_hesap(
             saglayici,
-            secim.hesap.as_deref(),
+            Some(&profil),
             gonderilecek_istem,
             Vec::new(),
             &es,
@@ -612,9 +685,7 @@ async fn eklenti_denemesi(
         .await
     {
         Err(e) => match e.downcast::<crate::eklenti::YarimYanit>() {
-            Ok(crate::eklenti::YarimYanit(yarim)) => {
-                kurtar(st, saglayici, secim.hesap.as_deref(), yarim).await
-            }
+            Ok(crate::eklenti::YarimYanit(yarim)) => kurtar(st, saglayici, &profil, yarim).await,
             Err(e) => Err(e),
         },
         tamam => tamam,
@@ -623,13 +694,11 @@ async fn eklenti_denemesi(
         Ok(yanit) => {
             if kota::kota_sinyali(&yanit, &st.kota_ayar.isaretler) {
                 st.router
-                    .record_failure_hesap(saglayici, secim.hesap.as_deref())
+                    .record_failure_hesap(saglayici, Some(&profil))
                     .await;
-                if let Some(profil) = secim.hesap.as_deref() {
-                    st.defter
-                        .yaz(profil, saglayici, Sonuc::Kota, Some(kirp(&yanit)))
-                        .await;
-                }
+                st.defter
+                    .yaz(&profil, saglayici, Sonuc::Kota, Some(kirp(&yanit)))
+                    .await;
                 println!("[{}] eklenti KOTA bildirdi", saglayici);
                 return Err((
                     hata(
@@ -641,11 +710,9 @@ async fn eklenti_denemesi(
             }
             let latency = t.elapsed().as_millis() as u64;
             st.router
-                .record_success_hesap(saglayici, secim.hesap.as_deref(), latency)
+                .record_success_hesap(saglayici, Some(&profil), latency)
                 .await;
-            if let Some(profil) = secim.hesap.as_deref() {
-                st.defter.yaz(profil, saglayici, Sonuc::Basari, None).await;
-            }
+            st.defter.yaz(&profil, saglayici, Sonuc::Basari, None).await;
             println!(
                 "[{}] eklenti yaniti alindi ({:.1} sn)",
                 saglayici,
@@ -660,7 +727,7 @@ async fn eklenti_denemesi(
         }
         Err(e) => {
             st.router
-                .record_failure_hesap(saglayici, secim.hesap.as_deref())
+                .record_failure_hesap(saglayici, Some(&profil))
                 .await;
             println!("[{}] eklenti hatasi: {e:#}", saglayici);
             Err((
@@ -765,11 +832,27 @@ async fn havuz_denemesi(
     let iz = konusma_izi(&req.messages);
     let kiralama = match secim.tercih.as_deref() {
         Some(ad) if secim.kesin || secim.hesap.is_some() => {
-            st.pool.secileni_kirala(iz, saglayici, ad).await
+            let izin = if secim.kesin {
+                None
+            } else {
+                hesap_kota_izni(st, saglayici, ad)
+                    .await
+                    .map_err(|kod| (hesap_kota_hatasi(kod), false))?
+            };
+            st.pool
+                .secileni_kirala(iz, saglayici, ad)
+                .await
+                .map(|lease| (lease, izin))
         }
-        tercih => st.pool.acquire_for_hesap(iz, saglayici, tercih).await,
+        tercih => {
+            st.pool
+                .acquire_for_hesap_izinli(iz, saglayici, tercih, |ad| async move {
+                    hesap_kota_izni(st, saglayici, &ad).await.ok()
+                })
+                .await
+        }
     };
-    let mut lease = match kiralama {
+    let (mut lease, _izin) = match kiralama {
         Ok(l) => l,
         Err(e) => {
             return Err((
@@ -900,12 +983,7 @@ async fn havuz_denemesi(
 
 /// Eklenti zaman aşımında kesilen yanıtı bir kez devam istemiyle sürdürür ve diker.
 /// Devam da gelmezse yarım metni yanıt diye vermek yerine hata döner.
-async fn kurtar(
-    st: &AppState,
-    saglayici: &str,
-    profil: Option<&str>,
-    yarim: String,
-) -> Result<String> {
+async fn kurtar(st: &AppState, saglayici: &str, profil: &str, yarim: String) -> Result<String> {
     use kervan_akis::stream_recovery::DikisBirlestirici as Dikis;
     println!(
         "[{saglayici}] yanit yarida kesildi ({} karakter), devam isteniyor",
@@ -915,7 +993,7 @@ async fn kurtar(
         .eklenti_hub
         .sor_ekli_hesap(
             saglayici,
-            profil,
+            Some(profil),
             &Dikis::devam_istemi_olustur(&yarim),
             Vec::new(),
             st.timeout,

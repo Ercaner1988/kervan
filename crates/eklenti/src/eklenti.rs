@@ -476,8 +476,8 @@ impl EklentiHub {
             .clone()
     }
 
-    /// Kota okuması ile sonuç kaydı arasında bu profilde ikinci Auto denemesi başlatılmaz.
-    /// `Arc` bırakılınca izin biter; sekme yeniden bağlansa da kullanılan izin değişmez.
+    /// Kota okuması ile sonuç kaydı arasında aynı sağlayıcı ve hesap için ikinci istek başlatılmaz.
+    /// `Arc` bırakılınca izin biter; taşıyıcı yeniden bağlansa da izin değişmez.
     pub async fn kota_izni_al(&self, saglayici: &str, profil: &str) -> Option<Arc<()>> {
         if profil.trim().is_empty() {
             return None;
@@ -620,6 +620,27 @@ impl EklentiHub {
         };
         self.kullanim_temizle(&dusen).await;
         canli
+    }
+
+    /// Sağlayıcının canlı profillerini mevcut en-az-kullanılan ve ad
+    /// sırasıyla döner; kullanım sayacını artırmaz.
+    pub async fn profil_adaylari(&self, provider: &str) -> Vec<String> {
+        let onek = format!("{provider}:");
+        let hesaplar = self.bagli_hesaplar().await;
+        let kullanim = self.kullanim.lock().await;
+        let mut adaylar: Vec<(u64, String)> = hesaplar
+            .into_iter()
+            .filter_map(|anahtar| {
+                anahtar.strip_prefix(&onek).map(|profil| {
+                    (
+                        kullanim.get(&anahtar).copied().unwrap_or(0),
+                        profil.to_string(),
+                    )
+                })
+            })
+            .collect();
+        adaylar.sort();
+        adaylar.into_iter().map(|(_, profil)| profil).collect()
     }
 
     /// Sağlayıcı için en az kullanılan profili seçer ve sayacını artırır.

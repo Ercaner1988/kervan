@@ -113,6 +113,35 @@ async fn en_az_kullanilan_hesap_seciliyor() {
 }
 
 #[tokio::test]
+async fn profil_adaylari_en_az_kullanilan_ve_ad_sirasini_verir() {
+    let hub = EklentiHub::new();
+    let (tx_a, _rx_a) = mpsc::channel(8);
+    let (tx_b, _rx_b) = mpsc::channel(8);
+    let (tx_c, _rx_c) = mpsc::channel(8);
+    hub.sekme_kaydet("gemini".into(), "b".into(), tx_b).await;
+    hub.sekme_kaydet("gemini".into(), "a".into(), tx_a).await;
+    hub.sekme_kaydet("kimi".into(), "c".into(), tx_c).await;
+
+    assert_eq!(hub.profil_adaylari("gemini").await, vec!["a", "b"]);
+    assert_eq!(hub.profil_adaylari("gemini").await, vec!["a", "b"]);
+    assert!(
+        hub.kullanim.lock().await.is_empty(),
+        "ön bakış kullanım sayacı oluşturmamalı ya da artırmamalı"
+    );
+
+    let (_tx, secilen) = hub.hesap_sec("gemini", None).await.unwrap();
+    assert_eq!(secilen, "a");
+    assert_eq!(hub.profil_adaylari("gemini").await, vec!["b", "a"]);
+    assert_eq!(hub.kullanim.lock().await.get("gemini:a").copied(), Some(1));
+
+    let (_tx, secilen) = hub.hesap_sec("gemini", Some("b")).await.unwrap();
+    assert_eq!(secilen, "b");
+    assert_eq!(hub.profil_adaylari("gemini").await, vec!["a", "b"]);
+    assert_eq!(hub.kullanim.lock().await.get("gemini:b").copied(), Some(1));
+    assert!(hub.profil_adaylari("bilinmeyen").await.is_empty());
+}
+
+#[tokio::test]
 async fn profil_kaydi_secim_ve_kota_ayni_kimligi_kullanir() {
     let hub = EklentiHub::new();
     let (tx, _rx) = mpsc::channel(2);

@@ -8,7 +8,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use crate::server::{AppState, hata};
+use crate::server::{AppState, hata, kota_goruntusu};
 
 /// Kota defterine olay yazar. REST hedefinin HESABI yoktur: hesap ve sağlayıcı
 /// aynı addır (`openrouter`), böylece `/kota` özeti ve tavan hesabı tek anahtarla
@@ -19,6 +19,39 @@ use crate::server::{AppState, hata};
 /// görünmüyor ve `[kota]` tavanı verilse bile doluluk oranı hesaplanamıyordu.
 async fn deftere_yaz(st: &Arc<AppState>, ad: &str, sonuc: crate::kota::Sonuc, not: Option<String>) {
     st.defter.yaz(ad, ad, sonuc, not).await;
+}
+
+enum RestKabulu {
+    Izinli(Option<Arc<()>>),
+    BiletYok,
+    KotaDolu,
+}
+
+fn done_cercevesi_mi(parca: &str) -> bool {
+    parca.lines().any(|satir| {
+        satir
+            .trim()
+            .strip_prefix("data:")
+            .is_some_and(|veri| veri.trim() == "[DONE]")
+    })
+}
+
+async fn rest_kabulu(st: &Arc<AppState>, ad: &str) -> RestKabulu {
+    let Some(t) = st.kota_ayar.saglayici_tavan.get(ad) else {
+        return RestKabulu::Izinli(None);
+    };
+    let tavanlar = [t.tavan_5saat_istek, t.tavan_hafta_istek, t.tavan_gun_istek];
+    if tavanlar.iter().all(Option::is_none) {
+        return RestKabulu::Izinli(None);
+    }
+    let Some(izin) = st.eklenti_hub.kota_izni_al(ad, ad).await else {
+        return RestKabulu::BiletYok;
+    };
+    let guncel = kota_goruntusu(st, ad, ad, tavanlar).await;
+    if kervan_havuz::kota_duyarli::kalan_yuzde(Some(&guncel)) == 0.0 {
+        return RestKabulu::KotaDolu;
+    }
+    RestKabulu::Izinli(Some(izin))
 }
 
 /// 429 gövdesini/Retry-After'ı defter notuna çevirir. Not, öğrenilen pencereyi
@@ -69,6 +102,79 @@ pub(crate) async fn rest_denemesi(
     alt_model: Option<&str>,
     stream: bool,
 ) -> Result<Response, (Response, bool)> {
+    let izin = match rest_kabulu(st, &hedef.ad).await {
+        RestKabulu::Izinli(izin) => izin,
+        RestKabulu::BiletYok => {
+            return Err((
+                hata(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &format!(
+                        "REST sağlayıcısı için eşzamanlı istek sürüyor: {}",
+                        hedef.ad
+                    ),
+                ),
+                true,
+            ));
+        }
+        RestKabulu::KotaDolu => {
+            return Err((
+                hata(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    &format!("REST sağlayıcısı kotası dolu: {}", hedef.ad),
+                ),
+                true,
+            ));
+        }
+    };
+    rest_denemesi_ic(st, hedef, raw_val, alt_model, stream, izin).await
+}
+
+/// Auto adayı için kabul denetimli REST denemesi. Bilet alınamazsa ya da kota
+/// doluysa `None` döner ve aday atlanır; üst çağrı yapılmaz.
+#[allow(clippy::result_large_err, reason = "hata yanıtı aynen döner")]
+pub(crate) async fn rest_auto_denemesi(
+    st: &Arc<AppState>,
+    hedef: &kervan_yukari::Hedef,
+    raw_val: &serde_json::Value,
+    stream: bool,
+) -> Option<Result<Response, (Response, bool)>> {
+    let izin = match rest_kabulu(st, &hedef.ad).await {
+        RestKabulu::Izinli(izin) => izin,
+        RestKabulu::BiletYok | RestKabulu::KotaDolu => return None,
+    };
+    Some(rest_denemesi_ic(st, hedef, raw_val, None, stream, izin).await)
+}
+
+fn kayit_gorevi_baslat(
+    st: Arc<AppState>,
+    ad: String,
+    gecen: u64,
+    izin: Option<Arc<()>>,
+    basarili: bool,
+) {
+    tokio::spawn(async move {
+        let _izin = izin;
+        if basarili {
+            st.router.record_success(&ad, gecen).await;
+            deftere_yaz(&st, &ad, crate::kota::Sonuc::Basari, None).await;
+        } else {
+            st.router.record_failure(&ad).await;
+        }
+    });
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "hata yaniti istemciye aynen doner; Boxing cagri yerlerini karmasiklastirirdi"
+)]
+async fn rest_denemesi_ic(
+    st: &Arc<AppState>,
+    hedef: &kervan_yukari::Hedef,
+    raw_val: &serde_json::Value,
+    alt_model: Option<&str>,
+    stream: bool,
+    izin: Option<Arc<()>>,
+) -> Result<Response, (Response, bool)> {
     let t = std::time::Instant::now();
     if stream {
         match st.yukari.gonder_akis(hedef, raw_val, alt_model).await {
@@ -76,38 +182,37 @@ pub(crate) async fn rest_denemesi(
                 let st_bitis = st.clone();
                 let ad = hedef.ad.clone();
                 let baslangic = t;
+                let mut izin = izin;
                 let mut bitti = false;
-                let mut hata = false;
                 let stream = futures_util::stream::poll_fn(move |cx| {
-                    match rx.poll_recv(cx) {
-                        std::task::Poll::Ready(Some(Ok(parca))) => {
-                            if parca.contains("[DONE]") {
-                                bitti = true;
-                            }
-                            std::task::Poll::Ready(Some(Ok(axum::body::Bytes::from(parca))))
-                        }
-                        std::task::Poll::Ready(Some(Err(e))) => {
-                            hata = true;
-                            std::task::Poll::Ready(Some(Err(std::io::Error::other(e.to_string()))))
-                        }
-                        std::task::Poll::Ready(None) => {
-                            // Akışın gerçek sonucu burada bilinir. Kayıt ayrı
-                            // göreve bırakılır: poll içinde await edilemez.
-                            let st2 = st_bitis.clone();
-                            let ad2 = ad.clone();
-                            let gecen = baslangic.elapsed().as_millis() as u64;
-                            tokio::spawn(async move {
-                                if bitti && !hata {
-                                    st2.router.record_success(&ad2, gecen).await;
-                                    deftere_yaz(&st2, &ad2, crate::kota::Sonuc::Basari, None).await;
-                                } else {
-                                    st2.router.record_failure(&ad2).await;
-                                }
-                            });
-                            std::task::Poll::Ready(None)
-                        }
-                        std::task::Poll::Pending => std::task::Poll::Pending,
+                    use std::task::Poll;
+                    if bitti {
+                        return Poll::Ready(None);
                     }
+                    let (parca, basarili) = match rx.poll_recv(cx) {
+                        Poll::Ready(Some(Ok(parca))) => {
+                            let son = done_cercevesi_mi(&parca);
+                            let govde = Some(Ok(axum::body::Bytes::from(parca)));
+                            if !son {
+                                return Poll::Ready(govde);
+                            }
+                            (govde, true)
+                        }
+                        Poll::Ready(Some(Err(e))) => {
+                            (Some(Err(std::io::Error::other(e.to_string()))), false)
+                        }
+                        Poll::Ready(None) => (None, false),
+                        Poll::Pending => return Poll::Pending,
+                    };
+                    bitti = true;
+                    kayit_gorevi_baslat(
+                        st_bitis.clone(),
+                        ad.clone(),
+                        baslangic.elapsed().as_millis() as u64,
+                        izin.take(),
+                        basarili,
+                    );
+                    Poll::Ready(parca)
                 });
                 let body = axum::body::Body::from_stream(stream);
                 let mut resp = Response::new(body);
@@ -127,6 +232,7 @@ pub(crate) async fn rest_denemesi(
                 Ok(resp)
             }
             Err(e) => {
+                let _izin = izin;
                 let yeniden = yeniden_denenebilir(&e);
                 // 429 = kotanın gerçekten dolduğu tek kanıt. Tarayıcı yolu bunu
                 // deftere yazıyordu, REST yolu yazmıyordu (ücretsiz katmanların
@@ -147,6 +253,7 @@ pub(crate) async fn rest_denemesi(
             }
         }
     } else {
+        let _izin = izin;
         match st.yukari.gonder(hedef, raw_val, alt_model).await {
             Ok(yanit) => {
                 st.router

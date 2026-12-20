@@ -583,7 +583,17 @@ impl Pool {
             bail!("Seçilen hesap hazır değil");
         }
         drop(durum);
-        let (guard, yeni_dizi) = self.oturumu_hazirla(i, oturum, guard).await?;
+        let (guard, yeni_dizi) = match self.oturumu_hazirla(i, oturum, guard).await {
+            Ok(v) => v,
+            Err(e) => {
+                let mesaj = format!("{e:#}");
+                if !mesaj.contains(crate::browser::SURUCU_ARIZASI) {
+                    eprintln!("[{}] secilen hesap acilamadi: {mesaj}", slot.hesap_adi);
+                    self.basarisiz(i, &mesaj).await;
+                }
+                return Err(e);
+            }
+        };
         if let Some(k) = oturum {
             self.sabitle(k, i).await;
         }
@@ -631,6 +641,24 @@ impl Pool {
         saglayici: &str,
         tercih: Option<&str>,
     ) -> Result<Lease<'_>> {
+        self.acquire_for_hesap_izinli(oturum, saglayici, tercih, |_| std::future::ready(Some(())))
+            .await
+            .map(|(lease, ())| lease)
+    }
+
+    /// Hesap uygunluğunu tarayıcı oturumuna dokunmadan denetler; kabul belgesi
+    /// kiralamayla birlikte çağırana geçer. Reddedilen hesap bu istekte atlanır.
+    pub async fn acquire_for_hesap_izinli<I, F, Fut>(
+        &self,
+        oturum: Option<u64>,
+        saglayici: &str,
+        tercih: Option<&str>,
+        mut izin_al: F,
+    ) -> Result<(Lease<'_>, I)>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Option<I>>,
+    {
         let uygun: Vec<usize> = self
             .slots
             .iter()
@@ -650,6 +678,7 @@ impl Pool {
         // `tercih_denendi`: tercih edilen hesap bir kez denenir. Her turda
         // yeniden denemek, açılamayan bir hesapta sonsuz döngü riski taşır.
         let mut tercih_denendi = false;
+        let mut reddedilen = HashSet::new();
         loop {
             let simdi = Instant::now();
 
@@ -667,7 +696,9 @@ impl Pool {
             let sabit_hedef = match oturum {
                 Some(anahtar) => {
                     let hedef = self.sabitler.lock().await.get(&anahtar).copied();
-                    hedef.filter(|i| uygun.contains(i)).map(|i| (anahtar, i))
+                    hedef
+                        .filter(|i| uygun.contains(i) && !reddedilen.contains(i))
+                        .map(|i| (anahtar, i))
                 }
                 None => None,
             };
@@ -676,17 +707,24 @@ impl Pool {
                     sabit_karari(&mut *self.slots[i].state.lock().await, simdi, &self.pacing);
                 match karar {
                     Sabit::Kullan => {
+                        let Some(kota_izni) = izin_al(self.slots[i].hesap_adi.clone()).await else {
+                            reddedilen.insert(i);
+                            continue;
+                        };
                         let izin = self.kapi_izin(saglayici).await?;
                         match self.kilitle(i, oturum).await {
                             Ok((guard, yeni_dizi)) => {
-                                return Ok(Lease {
-                                    index: i,
-                                    name: self.slots[i].hesap_adi.clone(),
-                                    provider: self.slots[i].provider.clone(),
-                                    yeni_dizi,
-                                    _kapi: izin,
-                                    guard,
-                                });
+                                return Ok((
+                                    Lease {
+                                        index: i,
+                                        name: self.slots[i].hesap_adi.clone(),
+                                        provider: self.slots[i].provider.clone(),
+                                        yeni_dizi,
+                                        _kapi: izin,
+                                        guard,
+                                    },
+                                    kota_izni,
+                                ));
                             }
                             Err(e) => {
                                 let mesaj = format!("{e:#}");
@@ -724,7 +762,7 @@ impl Pool {
                 && let Some(i) = uygun
                     .iter()
                     .copied()
-                    .find(|&i| self.slots[i].hesap_adi == tercih)
+                    .find(|&i| !reddedilen.contains(&i) && self.slots[i].hesap_adi == tercih)
             {
                 tercih_denendi = true;
                 let hazir = {
@@ -732,20 +770,27 @@ impl Pool {
                     matches!(st.hazir_zamani(simdi, &self.pacing), Some(t) if t <= simdi)
                 };
                 if hazir {
+                    let Some(kota_izni) = izin_al(self.slots[i].hesap_adi.clone()).await else {
+                        reddedilen.insert(i);
+                        continue;
+                    };
                     let izin = self.kapi_izin(saglayici).await?;
                     match self.kilitle(i, oturum).await {
                         Ok((guard, yeni_dizi)) => {
                             if let Some(anahtar) = oturum {
                                 self.sabitle(anahtar, i).await;
                             }
-                            return Ok(Lease {
-                                index: i,
-                                name: self.slots[i].hesap_adi.clone(),
-                                provider: self.slots[i].provider.clone(),
-                                yeni_dizi,
-                                _kapi: izin,
-                                guard,
-                            });
+                            return Ok((
+                                Lease {
+                                    index: i,
+                                    name: self.slots[i].hesap_adi.clone(),
+                                    provider: self.slots[i].provider.clone(),
+                                    yeni_dizi,
+                                    _kapi: izin,
+                                    guard,
+                                },
+                                kota_izni,
+                            ));
                         }
                         Err(e) => {
                             // Tercih açılamadı: cezalandır ve normal yola düş.
@@ -761,6 +806,9 @@ impl Pool {
             }
 
             for &i in &uygun {
+                if reddedilen.contains(&i) {
+                    continue;
+                }
                 let slot = &self.slots[i];
                 let mut st = slot.state.lock().await;
                 match st.hazir_zamani(simdi, &self.pacing) {
@@ -778,20 +826,27 @@ impl Pool {
             }
 
             if let Some((i, _)) = aday {
+                let Some(kota_izni) = izin_al(self.slots[i].hesap_adi.clone()).await else {
+                    reddedilen.insert(i);
+                    continue;
+                };
                 let izin = self.kapi_izin(saglayici).await?;
                 match self.kilitle(i, oturum).await {
                     Ok((guard, yeni_dizi)) => {
                         if let Some(anahtar) = oturum {
                             self.sabitle(anahtar, i).await;
                         }
-                        return Ok(Lease {
-                            index: i,
-                            name: self.slots[i].hesap_adi.clone(),
-                            provider: self.slots[i].provider.clone(),
-                            yeni_dizi,
-                            _kapi: izin,
-                            guard,
-                        });
+                        return Ok((
+                            Lease {
+                                index: i,
+                                name: self.slots[i].hesap_adi.clone(),
+                                provider: self.slots[i].provider.clone(),
+                                yeni_dizi,
+                                _kapi: izin,
+                                guard,
+                            },
+                            kota_izni,
+                        ));
                     }
                     // Hesap acilamadi (tarayici baslamadi, oturum dusmus...). Durumu
                     // `basarisiz` isliyor: geri cekilme uygular, dogrulama duvariysa
@@ -815,6 +870,9 @@ impl Pool {
             }
 
             let Some(nb) = en_erken else {
+                if !reddedilen.is_empty() {
+                    bail!("'{saglayici}' için kota izni alınabilen hazır hesap yok");
+                }
                 bail!(
                     "'{saglayici}' icin kullanilabilir hesap yok: hepsi duraklatilmis ya da \
                      saatlik tavani dolmus. Insan kapisinda bekleyen var mi diye bak."

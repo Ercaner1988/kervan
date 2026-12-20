@@ -27,12 +27,7 @@ async fn main() -> Result<()> {
     if yerel_soru_mu(&args[1..]) {
         return yerel_sohbet(&args[1..]);
     }
-    if let Some(komut) = args
-        .iter()
-        .skip(1)
-        .map(String::as_str)
-        .find(|a| matches!(*a, "--mcp" | "mcp" | "--durum" | "--modeller"))
-    {
+    if let Some(komut) = komut_bul(&args[1..]) {
         use std::io::{BufRead, Write};
         let mut komut_okundu = false;
         let mut port = None;
@@ -634,6 +629,20 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn komut_bul(args: &[String]) -> Option<&str> {
+    let mut kalan = args.iter().map(String::as_str);
+    while let Some(a) = kalan.next() {
+        if DEGERLI_BAYRAKLAR.contains(&a) {
+            kalan.next();
+            continue;
+        }
+        if matches!(a, "--mcp" | "mcp" | "--durum" | "--modeller") {
+            return Some(a);
+        }
+    }
+    None
+}
+
 fn yerel_soru_mu(args: &[String]) -> bool {
     let mut kalan = args.iter().map(String::as_str);
     while let Some(a) = kalan.next() {
@@ -839,6 +848,29 @@ mod tests {
     fn bayrak_degeri_hesap_adi_sanilmaz() {
         let a = v(&["kervan", "--saglayici", "copilot", "--giris"]);
         assert_eq!(ilk_konumsal(&a), None);
+    }
+
+    #[test]
+    fn komut_metni_istem_sanilmaz() {
+        assert_eq!(komut_bul(&v(&["--sor", "--durum"])), None);
+        assert_eq!(komut_bul(&v(&["--sor", "--modeller"])), None);
+        assert_eq!(komut_bul(&v(&["--sor", "--mcp"])), None);
+        assert_eq!(komut_bul(&v(&["--sor", "mcp"])), None);
+        assert_eq!(
+            komut_bul(&v(&["--model", "--durum", "--sor", "Işık"])),
+            None
+        );
+        assert_eq!(komut_bul(&v(&["--durum"])), Some("--durum"));
+        assert_eq!(komut_bul(&v(&["--modeller"])), Some("--modeller"));
+        assert_eq!(komut_bul(&v(&["mcp"])), Some("mcp"));
+        assert_eq!(
+            komut_bul(&v(&["--port", "20129", "--durum"])),
+            Some("--durum")
+        );
+        assert_eq!(
+            komut_bul(&v(&["--modeller", "--port", "20129"])),
+            Some("--modeller")
+        );
     }
 
     #[test]

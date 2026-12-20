@@ -148,6 +148,37 @@ fn havuz_n(pacing: Pacing, n: usize, eszamanli: &HashMap<String, u32>) -> Pool {
     .expect("gemini taninmali")
 }
 
+fn havuz_ortamli(pacing: Pacing, n: usize, profiles_root: PathBuf, geckodriver: PathBuf) -> Pool {
+    let defter = crate::saglayicilar::kayit_defteri(&HashMap::new());
+    Pool::new(
+        (0..n)
+            .map(|i| Account {
+                name: format!("hesap{i}"),
+                provider: None,
+                providers: vec!["gemini".into()],
+            })
+            .collect(),
+        pacing,
+        &defter,
+        &HashMap::new(),
+        Ortam {
+            profiles_root,
+            browser: BrowserBinary(PathBuf::from(".")),
+            geckodriver,
+            headless: true,
+        },
+    )
+    .expect("gemini taninmali")
+}
+
+fn gecici_test_yolu(etiket: &str) -> PathBuf {
+    let zaman = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("kervan-{etiket}-{}-{zaman}", std::process::id()))
+}
+
 #[tokio::test]
 async fn otomatik_secim_yalniz_hazir_ve_elenmemis_sabiti_onceler() {
     use crate::router::Hedef;
@@ -204,6 +235,53 @@ async fn bekleyen_secim_sabit_hesaba_donmez() {
     drop(kilit);
     assert!(matches!(istek.await,Err(e) if e.to_string()=="Seçilen hesap hazır değil"));
     assert_eq!(p.kapilar["gemini"].available_permits(), 1);
+}
+
+#[tokio::test]
+async fn secileni_kirala_hazirlama_hatasini_basarisiz_kaydeder() {
+    let profil_engeli = gecici_test_yolu("profil-engeli");
+    std::fs::write(&profil_engeli, b"dosya").unwrap();
+    let p = havuz_ortamli(pacing(0), 1, profil_engeli.clone(), PathBuf::from("."));
+
+    let once = Instant::now();
+    let hata = match p.secileni_kirala(None, "gemini", "hesap0").await {
+        Err(e) => e,
+        Ok(_) => panic!("hazirlama hatasi acik donmeli"),
+    };
+    assert!(!format!("{hata:#}").contains(crate::browser::SURUCU_ARIZASI));
+
+    let st = p.slots[0].state.lock().await;
+    assert_eq!(st.consecutive_errors, 1);
+    assert!(
+        st.not_before
+            .is_some_and(|t| t > once && t > Instant::now()),
+        "hazirlama hatasi geri cekilme kurmali"
+    );
+    assert!(st.paused_reason.is_none());
+    drop(st);
+    assert_eq!(p.kapilar["gemini"].available_permits(), 1);
+    std::fs::remove_file(profil_engeli).ok();
+}
+
+#[tokio::test]
+async fn secileni_kirala_surucu_arizasini_cezalandirmaz() {
+    let kok = gecici_test_yolu("surucu-koku");
+    std::fs::create_dir_all(&kok).unwrap();
+    let p = havuz_ortamli(pacing(0), 1, kok.clone(), kok.join("olmayan-geckodriver"));
+
+    let hata = match p.secileni_kirala(None, "gemini", "hesap0").await {
+        Err(e) => e,
+        Ok(_) => panic!("surucu arizasi acik donmeli"),
+    };
+    assert!(format!("{hata:#}").contains(crate::browser::SURUCU_ARIZASI));
+
+    let st = p.slots[0].state.lock().await;
+    assert_eq!(st.consecutive_errors, 0);
+    assert!(st.not_before.is_none());
+    assert!(st.paused_reason.is_none());
+    drop(st);
+    assert_eq!(p.kapilar["gemini"].available_permits(), 1);
+    std::fs::remove_dir_all(kok).ok();
 }
 
 #[tokio::test]
