@@ -18,7 +18,7 @@ use kervan_secim::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -320,9 +320,37 @@ fn oge_listesi(ogeler: &[OgeDurum]) -> String {
         .join(" | ")
 }
 
+fn js_bosluk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'
+            | '\u{000A}'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{000D}'
+            | '\u{0020}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// Profil adını JS `String.prototype.trim` ile aynı kuralla kırpar:
+/// U+0085'i korur, U+FEFF'i atar. Kayıt, tel anahtarı ve seçim bu kuralı kullanır.
+pub fn profil_trim(profile: &str) -> &str {
+    profile.trim_matches(js_bosluk)
+}
+
 /// Sekme anahtarı. Profil adı `:` içerebildiği için ayırıcı ilk `:`dir.
 pub fn hesap_anahtari(provider: &str, profile: &str) -> String {
-    format!("{provider}:{profile}")
+    format!("{provider}:{}", profil_trim(profile))
 }
 
 /// Zaman aşımında elde kalan yarım yanıt. Üretim `Durdur` ile kesildiği için
@@ -416,6 +444,7 @@ pub struct EklentiHub {
     /// dilimin kapatmayı vaat ettiği "sessiz yanlış model" arızasının ta
     /// kendisidir; kilit seçim + istem + yanıtı tek kritik bölgeye alır.
     kilits: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    kota_izinleri: Arc<Mutex<HashMap<String, Weak<()>>>>,
 }
 
 impl Default for EklentiHub {
@@ -428,6 +457,7 @@ impl Default for EklentiHub {
             durumlar: Arc::new(Mutex::new(HashMap::new())),
             token: Arc::new(rastgele_token()),
             kilits: Arc::new(Mutex::new(HashMap::new())),
+            kota_izinleri: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -474,6 +504,23 @@ impl EklentiHub {
             .clone()
     }
 
+    /// Kota okuması ile sonuç kaydı arasında aynı sağlayıcı ve hesap için ikinci istek başlatılmaz.
+    /// `Arc` bırakılınca izin biter; taşıyıcı yeniden bağlansa da izin değişmez.
+    pub async fn kota_izni_al(&self, saglayici: &str, profil: &str) -> Option<Arc<()>> {
+        if profil_trim(profil).is_empty() {
+            return None;
+        }
+        let anahtar = hesap_anahtari(saglayici, profil);
+        let mut izinler = self.kota_izinleri.lock().await;
+        izinler.retain(|_, izin| izin.strong_count() != 0);
+        if izinler.get(&anahtar).and_then(Weak::upgrade).is_some() {
+            return None;
+        }
+        let izin = Arc::new(());
+        izinler.insert(anahtar, Arc::downgrade(&izin));
+        Some(izin)
+    }
+
     /// Yeni bir sekme bağlandığında kaydeder. Aynı `provider:profile` yeniden
     /// bağlanırsa (sayfa yenileme) eski kaydın yerine geçer; sayaç korunur.
     pub async fn sekme_kaydet(
@@ -482,6 +529,10 @@ impl EklentiHub {
         profile: String,
         gonderici: mpsc::Sender<GidenMesaj>,
     ) {
+        let profile = profil_trim(&profile).to_owned();
+        if profile.is_empty() {
+            return;
+        }
         let anahtar = hesap_anahtari(&provider, &profile);
         let mut map = self.sekmeler.lock().await;
         // Yalnız YENİ kayıt duyurulur: 10 sn'lik tarama aynı sekmeyi yeniden
@@ -599,6 +650,27 @@ impl EklentiHub {
         canli
     }
 
+    /// Sağlayıcının canlı profillerini mevcut en-az-kullanılan ve ad
+    /// sırasıyla döner; kullanım sayacını artırmaz.
+    pub async fn profil_adaylari(&self, provider: &str) -> Vec<String> {
+        let onek = format!("{provider}:");
+        let hesaplar = self.bagli_hesaplar().await;
+        let kullanim = self.kullanim.lock().await;
+        let mut adaylar: Vec<(u64, String)> = hesaplar
+            .into_iter()
+            .filter_map(|anahtar| {
+                anahtar.strip_prefix(&onek).map(|profil| {
+                    (
+                        kullanim.get(&anahtar).copied().unwrap_or(0),
+                        profil.to_string(),
+                    )
+                })
+            })
+            .collect();
+        adaylar.sort();
+        adaylar.into_iter().map(|(_, profil)| profil).collect()
+    }
+
     /// Sağlayıcı için en az kullanılan profili seçer ve sayacını artırır.
     ///
     /// `istenen` verilirse O profil kullanılır (panelden hesap seçimi). Profil
@@ -633,8 +705,11 @@ impl EklentiHub {
                 "'{provider}' için bağlı bir eklenti sekmesi bulunamadı. Tarayıcıda ilgili sayfa açık mı?"
             );
         }
-        if let Some(istenen) = istenen.filter(|p| !p.trim().is_empty()) {
-            let aranan = hesap_anahtari(provider, istenen.trim());
+        if let Some(istenen) = istenen {
+            if profil_trim(istenen).is_empty() {
+                bail!("Eklenti profili boş olamaz");
+            }
+            let aranan = hesap_anahtari(provider, istenen);
             let Some((_, gonderici, profile)) = adaylar.iter().find(|(k, _, _)| **k == aranan)
             else {
                 let mut mevcut: Vec<String> = adaylar
@@ -683,6 +758,7 @@ impl EklentiHub {
         dugme: Option<&str>,
         zaman_asimi: std::time::Duration,
     ) -> Result<Vec<OgeDurum>> {
+        let profil = profil_trim(profil);
         let anahtar = hesap_anahtari(provider, profil);
         let (gonderici, dusen) = {
             let mut map = self.sekmeler.lock().await;
@@ -717,6 +793,7 @@ impl EklentiHub {
         dugme: Option<&str>,
         zaman_asimi: std::time::Duration,
     ) -> Result<Vec<OgeDurum>> {
+        let profil = profil_trim(profil);
         let anahtar = hesap_anahtari(provider, profil);
         let (gonderici, dusen) = {
             let mut map = self.sekmeler.lock().await;
@@ -901,6 +978,47 @@ impl EklentiHub {
         timeout: std::time::Duration,
     ) -> Result<String> {
         let (tx_giden, profile) = self.hesap_sec(provider, profil).await?;
+        self.sor_secimli_gonder(tx_giden, provider, profile, istem, dosyalar, secim, timeout)
+            .await
+    }
+
+    /// Profilsiz `sor_secimli` için atomik seçim: `hesap_sec(None)` en-az-kullanılan
+    /// profili seçip sayar. Dönüşte seçilen profil ve isteğin sonucu ayrı taşınır;
+    /// iç hata (yarım yanıt dahil) seçilen gerçek profille eşleştirilebilir.
+    pub async fn sor_secimli_secilen(
+        &self,
+        provider: &str,
+        istem: &str,
+        dosyalar: Vec<DosyaEki>,
+        secim: &EklentiSecimi,
+        timeout: std::time::Duration,
+    ) -> Result<(String, Result<String>)> {
+        let (tx_giden, profile) = self.hesap_sec(provider, None).await?;
+        let sonuc = self
+            .sor_secimli_gonder(
+                tx_giden,
+                provider,
+                profile.clone(),
+                istem,
+                dosyalar,
+                secim,
+                timeout,
+            )
+            .await;
+        Ok((profile, sonuc))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "tel mesajı alanları tek çağrıda")]
+    async fn sor_secimli_gonder(
+        &self,
+        tx_giden: mpsc::Sender<GidenMesaj>,
+        provider: &str,
+        profile: String,
+        istem: &str,
+        dosyalar: Vec<DosyaEki>,
+        secim: &EklentiSecimi,
+        timeout: std::time::Duration,
+    ) -> Result<String> {
         // SEÇİM + İSTEM TEK KRİTİK BÖLGE: kilit olmadan B'nin tıklaması A'nın
         // doğrulamasından sonra sayfadaki modeli değiştirir ve A'nın istemi
         // B'nin modeliyle gider (2026-10-24 incelemesi).

@@ -141,10 +141,6 @@ pub async fn test_p8_gercek_sse_zamanlama_ve_parca_sirasi() {
         let _ = socket.shutdown().await;
     });
 
-    unsafe {
-        std::env::set_var("TEST_P8_OPENAI_KEY", "sk-test-stream-key");
-    }
-
     let mut rest_map = std::collections::HashMap::new();
     rest_map.insert(
         "test-stream-openai".to_string(),
@@ -159,7 +155,15 @@ pub async fn test_p8_gercek_sse_zamanlama_ve_parca_sirasi() {
         },
     );
 
-    let state = kur_test_state(rest_map, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_map,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == "TEST_P8_OPENAI_KEY").then(|| "sk-test-stream-key".to_owned())
+            }),
+        ),
+    );
     let router = server::router(state);
 
     let kervan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -267,10 +271,6 @@ pub async fn test_p8_claude_sse_cevirisi() {
         drop(socket);
     });
 
-    unsafe {
-        std::env::set_var("TEST_P8_CLAUDE_KEY", "sk-ant-test-p8");
-    }
-
     let mut rest_map = std::collections::HashMap::new();
     rest_map.insert(
         "test-claude-stream".to_string(),
@@ -285,7 +285,15 @@ pub async fn test_p8_claude_sse_cevirisi() {
         },
     );
 
-    let state = kur_test_state(rest_map, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_map,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == "TEST_P8_CLAUDE_KEY").then(|| "sk-ant-test-p8".to_owned())
+            }),
+        ),
+    );
     let router = server::router(state);
 
     let kervan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -373,10 +381,6 @@ pub async fn test_p8_gemini_sse_cevirisi() {
         let _ = socket.shutdown().await;
     });
 
-    unsafe {
-        std::env::set_var("TEST_P8_GEMINI_KEY", "gemini-test-p8");
-    }
-
     let mut rest_map = std::collections::HashMap::new();
     rest_map.insert(
         "test-gemini-stream".to_string(),
@@ -391,7 +395,15 @@ pub async fn test_p8_gemini_sse_cevirisi() {
         },
     );
 
-    let state = kur_test_state(rest_map, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_map,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == "TEST_P8_GEMINI_KEY").then(|| "gemini-test-p8".to_owned())
+            }),
+        ),
+    );
     let router = server::router(state);
 
     let kervan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -539,10 +551,6 @@ pub async fn test_p8_openai_arac_cagrisi_akissiz() {
         let _ = socket.shutdown().await;
     });
 
-    unsafe {
-        std::env::set_var("TEST_P8_TOOL_KEY", "sk-tool-key");
-    }
-
     let mut rest_map = std::collections::HashMap::new();
     rest_map.insert(
         "test-tool-openai".to_string(),
@@ -557,7 +565,15 @@ pub async fn test_p8_openai_arac_cagrisi_akissiz() {
         },
     );
 
-    let state = kur_test_state(rest_map, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_map,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == "TEST_P8_TOOL_KEY").then(|| "sk-tool-key".to_owned())
+            }),
+        ),
+    );
     let router = server::router(state);
 
     let kervan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -630,10 +646,6 @@ pub async fn test_p8_openai_arac_cagrisi_akisli() {
         let _ = socket.shutdown().await;
     });
 
-    unsafe {
-        std::env::set_var("TEST_P8_STREAM_TOOL_KEY", "sk-stream-tool-key");
-    }
-
     let mut rest_map = std::collections::HashMap::new();
     rest_map.insert(
         "test-stream-tool-openai".to_string(),
@@ -648,7 +660,15 @@ pub async fn test_p8_openai_arac_cagrisi_akisli() {
         },
     );
 
-    let state = kur_test_state(rest_map, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_map,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == "TEST_P8_STREAM_TOOL_KEY").then(|| "sk-stream-tool-key".to_owned())
+            }),
+        ),
+    );
     let router = server::router(state);
 
     let kervan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -729,10 +749,6 @@ pub async fn test_p8_claude_akista_arac_acik_hata() {
         }
     });
 
-    unsafe {
-        std::env::set_var("TEST_P8_CLAUDE_TOOL_KEY", "sk-claude-tool-key");
-    }
-
     let mut rest_map = std::collections::HashMap::new();
     rest_map.insert(
         "test-claude-tool".to_string(),
@@ -749,9 +765,7 @@ pub async fn test_p8_claude_akista_arac_acik_hata() {
 
     // Anahtarı tanımlı olmayan ikinci hedef: desteklenmeyen alan anahtar denetiminden ÖNCE
     // reddedilmeli (FR-5.3); yoksa istemci 'anahtar yok' hatası alır.
-    unsafe {
-        std::env::remove_var("TEST_P8_CLAUDE_TOOL_YOK_KEY");
-    }
+
     rest_map.insert(
         "test-claude-tool-anahtarsiz".to_string(),
         kervan_yukari::Hedef {
@@ -765,7 +779,15 @@ pub async fn test_p8_claude_akista_arac_acik_hata() {
         },
     );
 
-    let state = kur_test_state(rest_map, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_map,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == "TEST_P8_CLAUDE_TOOL_KEY").then(|| "sk-claude-tool-key".to_owned())
+            }),
+        ),
+    );
     let router = server::router(state);
 
     let kervan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

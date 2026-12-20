@@ -23,9 +23,6 @@ async fn p6_desteklenmeyen_alanlar_testi() {
     let istek_sayaci_klon = istek_sayaci.clone();
 
     let env_key_name = "TEST_P6_API_KEY";
-    unsafe {
-        std::env::set_var(env_key_name, "test-p6-key");
-    }
 
     // Sahte sunucu arka planda gelen istekleri sayar
     tokio::spawn(async move {
@@ -169,7 +166,10 @@ async fn p6_desteklenmeyen_alanlar_testi() {
         ),
         sayaclar: Default::default(),
         rest_hedefleri,
-        yukari: kervan_yukari::Yukari::new(),
+        yukari: kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| (ad == env_key_name).then(|| "test-p6-key".to_owned())),
+        ),
         yedek_deneme: true,
         azami_deneme: 3,
         panel: Default::default(),

@@ -231,7 +231,7 @@ const durum = async () => {
   if (!acik) {
     return { kervan: false, mesaj: "Kervan kapalı." };
   }
-  const [accounts, yonlendirme, eklenti, telemetri, kota, bakiye, kasa] = await Promise.all([
+  const [accounts, yonlendirme, eklenti, telemetri, kota, bakiye, kasa, ozet] = await Promise.all([
     kervan("/accounts"),
     kervan("/yonlendirme"),
     kervan("/eklenti/sekmeler"),
@@ -239,9 +239,11 @@ const durum = async () => {
     kervan("/kota"),
     kervan("/bakiye"),
     kervan("/kasa"),
+    kervan("/kervan/durum"),
   ]);
   return {
     kervan: true,
+    ozet: ozet?.durum === 200 ? ozet.veri : null,
     accounts: accounts?.veri ?? null,
     // Panelin hesap ekleme secicisi icin tanimli saglayici adlari.
     saglayicilar: accounts?.veri?.saglayicilar ?? null,

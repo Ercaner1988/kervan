@@ -23,26 +23,55 @@ const YANIT_ZAMAN_ASIMI: std::time::Duration = std::time::Duration::from_secs(12
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Ilk is: tarayicilar bu surecle birlikte olsun. Sizan tarayici profili kilitli
-    // birakiyor ve sonraki kosuyu modal bir pencerede asiyor.
-    surec::agaci_bagla();
-
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "mcp" || a == "--mcp") {
+    if yerel_soru_mu(&args[1..]) {
+        return yerel_sohbet(&args[1..]);
+    }
+    if let Some(komut) = komut_bul(&args[1..]) {
         use std::io::{BufRead, Write};
-        let mcp = kervan::mcp_server::McpSunucusu::yeni();
+        let mut komut_okundu = false;
+        let mut port = None;
+        let mut kalan = args.iter().skip(1).map(String::as_str);
+        while let Some(a) = kalan.next() {
+            match a {
+                "--port" if port.is_none() => {
+                    port = Some(
+                        kalan
+                            .next()
+                            .context("Port eksik")?
+                            .parse::<std::num::NonZeroU16>()?
+                            .get(),
+                    )
+                }
+                "--headless" => (),
+                _ if a == komut && !komut_okundu => komut_okundu = true,
+                _ => anyhow::bail!("Kullanım: kervan {komut} [--port SAYI]"),
+            }
+        }
+        let mut mcp = kervan::mcp_server::McpSunucusu::port_ile(port.unwrap_or(20129));
+        if std::env::var("KERVAN_MCP_DOSYA").as_deref() == Ok("1") {
+            mcp.dosya_izni_ver();
+        }
+        if matches!(komut, "--durum" | "--modeller") {
+            println!(
+                "{}",
+                mcp.sorgula(komut.trim_start_matches('-'))
+                    .map_err(anyhow::Error::msg)?
+            );
+            return Ok(());
+        }
         let stdin = std::io::stdin();
         let mut stdout = std::io::stdout();
         for satir in stdin.lock().lines() {
-            if let Ok(line) = satir
-                && let Some(yanit) = mcp.isle_istek(&line)
-            {
+            if let Some(yanit) = mcp.isle_istek(&satir?) {
                 writeln!(stdout, "{}", yanit)?;
                 stdout.flush()?;
             }
         }
         return Ok(());
     }
+    // Tarayıcıları bu sürece bağla; uzak bir ağ geçidini sorgulayan CLI/MCP çocuk açmaz.
+    surec::agaci_bagla();
     let hesap = ilk_konumsal(&args).unwrap_or("varsayilan");
     // Gorunur kip varsayilan: insan kapisi icin pencerenin gorulebilmesi gerek.
     let headless = args.iter().any(|a| a == "--headless");
@@ -164,7 +193,7 @@ async fn main() -> Result<()> {
                 strateji.as_str()
             );
         }
-        if !strateji.desteklenir() {
+        if !strateji.kervanda_desteklenir() {
             eprintln!(
                 "akilli-rota   : uyari: '{}' stratejisi henuz tasinmadi; siralama priority gibi davranir",
                 strateji.as_str()
@@ -600,6 +629,132 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn komut_bul(args: &[String]) -> Option<&str> {
+    let mut kalan = args.iter().map(String::as_str).peekable();
+    while let Some(a) = kalan.next() {
+        if DEGERLI_BAYRAKLAR.contains(&a) {
+            if a != "--port" || !kalan.peek().is_some_and(|deger| deger.starts_with("--")) {
+                kalan.next();
+            }
+            continue;
+        }
+        if matches!(a, "--mcp" | "mcp" | "--durum" | "--modeller") {
+            return Some(a);
+        }
+    }
+    None
+}
+
+fn yerel_soru_mu(args: &[String]) -> bool {
+    let mut kalan = args.iter().map(String::as_str);
+    while let Some(a) = kalan.next() {
+        if a == "--sor-yerel" {
+            return true;
+        }
+        if DEGERLI_BAYRAKLAR.contains(&a) {
+            let deger = kalan.next();
+            if matches!(a, "--port" | "--model") && deger == Some("--sor-yerel") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn eksik_model_degeri_yerel_istegi_tarayiciya_dusurmez() {
+    let kip =
+        |args: &[&str]| yerel_soru_mu(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert!(kip(&["--model", "--sor-yerel", "Işık?"]));
+    assert!(kip(&["--port", "--sor-yerel", "Işık?"]));
+    assert!(kip(&["--sor-yerel", "--mcp"]));
+    assert!(!kip(&["--sor", "--sor-yerel"]));
+}
+
+fn yerel_sohbet(args: &[String]) -> Result<()> {
+    let mut port = None;
+    let mut model = None;
+    let mut istem = None;
+    let mut kalan = args.iter().map(String::as_str);
+    while let Some(bayrak) = kalan.next() {
+        match bayrak {
+            "--sor-yerel" if istem.is_none() => istem = kalan.next(),
+            "--model" if model.is_none() => {
+                model = Some(
+                    kalan
+                        .next()
+                        .filter(|a| !a.trim().is_empty() && !a.starts_with("--"))
+                        .context("--model için model kimliği gerekli")?,
+                );
+            }
+            "--port" if port.is_none() => {
+                port = Some(
+                    kalan
+                        .next()
+                        .context("Port eksik")?
+                        .parse::<std::num::NonZeroU16>()?
+                        .get(),
+                );
+            }
+            _ => anyhow::bail!("Kullanım: kervan --sor-yerel İSTEM [--model KİMLİK] [--port SAYI]"),
+        }
+    }
+    let istem = istem.context("--sor-yerel için istem gerekli")?;
+    const GIRDI_SINIRI: usize = 256 * 1024;
+    let mut girdi = Vec::new();
+    let istem = if istem == "-" {
+        use std::io::Read;
+        std::io::stdin()
+            .lock()
+            .take((GIRDI_SINIRI + 1) as u64)
+            .read_to_end(&mut girdi)
+            .context("Standart girdi okunamadı")?;
+        anyhow::ensure!(girdi.len() <= GIRDI_SINIRI, "İstem 256 KiB sınırını aşıyor");
+        std::str::from_utf8(&girdi).context("İstem geçerli UTF-8 olmalı")?
+    } else {
+        istem
+    };
+    anyhow::ensure!(!istem.trim().is_empty(), "--sor-yerel için istem gerekli");
+    anyhow::ensure!(istem.len() <= GIRDI_SINIRI, "İstem 256 KiB sınırını aşıyor");
+    let port = port.unwrap_or(20129);
+    let govde = serde_json::json!({
+        "model": model.unwrap_or("auto"),
+        "messages": [{"role": "user", "content": istem}],
+        "stream": false,
+    });
+    let ajan: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(YANIT_ZAMAN_ASIMI))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut yanit = ajan
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .send_json(&govde)
+        .map_err(|_| {
+            anyhow::anyhow!("Yerel Kervan yanıt vermedi; --serve ve portu kontrol edin")
+        })?;
+    anyhow::ensure!(
+        yanit.status() == 200,
+        "Yerel Kervan HTTP {} döndürdü",
+        yanit.status().as_u16()
+    );
+    let veri: serde_json::Value = yanit
+        .body_mut()
+        .with_config()
+        .limit(1_048_576)
+        .read_json()
+        .map_err(|_| anyhow::anyhow!("Geçersiz veya 1 MiB sınırını aşan Kervan yanıtı"))?;
+    anyhow::ensure!(
+        veri["choices"][0]["message"].is_object(),
+        "Kervan sohbet yanıtında mesaj yok"
+    );
+    println!("{veri}");
+    Ok(())
+}
+
 /// Profiller depo disinda tutulur — icinde cerez ve oturum var, asla commit'lenmez.
 /// Deger alan bayraklar. Bunlardan sonraki arguman DEGERDIR, hesap adi degil.
 const DEGERLI_BAYRAKLAR: [&str; 12] = [
@@ -695,6 +850,30 @@ mod tests {
     fn bayrak_degeri_hesap_adi_sanilmaz() {
         let a = v(&["kervan", "--saglayici", "copilot", "--giris"]);
         assert_eq!(ilk_konumsal(&a), None);
+    }
+
+    #[test]
+    fn komut_metni_istem_sanilmaz() {
+        assert_eq!(komut_bul(&v(&["--sor", "--durum"])), None);
+        assert_eq!(komut_bul(&v(&["--sor", "--modeller"])), None);
+        assert_eq!(komut_bul(&v(&["--sor", "--mcp"])), None);
+        assert_eq!(komut_bul(&v(&["--sor", "mcp"])), None);
+        assert_eq!(
+            komut_bul(&v(&["--model", "--durum", "--sor", "Işık"])),
+            None
+        );
+        assert_eq!(komut_bul(&v(&["--durum"])), Some("--durum"));
+        assert_eq!(komut_bul(&v(&["--modeller"])), Some("--modeller"));
+        assert_eq!(komut_bul(&v(&["mcp"])), Some("mcp"));
+        assert_eq!(komut_bul(&v(&["--port", "--mcp"])), Some("--mcp"));
+        assert_eq!(
+            komut_bul(&v(&["--port", "20129", "--durum"])),
+            Some("--durum")
+        );
+        assert_eq!(
+            komut_bul(&v(&["--modeller", "--port", "20129"])),
+            Some("--modeller")
+        );
     }
 
     #[test]

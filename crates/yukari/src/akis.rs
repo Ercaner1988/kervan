@@ -252,11 +252,15 @@ fn akis_openai(
                     continue;
                 }
                 if trimmed.starts_with("data:") {
-                    if trimmed == "data: [DONE]" {
+                    let terminal = trimmed == "data: [DONE]";
+                    if terminal {
                         gonderildi_done = true;
                     }
                     if tx.blocking_send(Ok(format!("{}\n\n", trimmed))).is_err() {
                         return;
+                    }
+                    if terminal {
+                        break;
                     }
                 }
             }

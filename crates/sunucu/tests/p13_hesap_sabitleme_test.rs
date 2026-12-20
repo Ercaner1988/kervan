@@ -122,7 +122,73 @@ fn gonder(addr: std::net::SocketAddr, govde: Value) -> (u16, String) {
     (kod, metin)
 }
 
-/// Havuzda tanımlı hesap, eklenti hiç yokken kapıya TAKILMAZ.
+#[tokio::test]
+async fn auto_kota_hakki_ayrilmis_havuz_hesabinda_surucu_baslatmaz() {
+    let mut st = durum();
+    Arc::get_mut(&mut st).unwrap().kota_ayar.tavan_gun_istek = Some(1);
+    *st.router.strategy.write().await = kervan_sunucu::router::RoutingStrategy::Auto;
+    st.defter
+        .yaz(
+            "ikinci@ornek.test",
+            "gemini",
+            kervan_saglayici::kota::Sonuc::Basari,
+            None,
+        )
+        .await;
+    let _izin = st
+        .eklenti_hub
+        .kota_izni_al("gemini", "ucretsiz@ornek.test")
+        .await
+        .unwrap();
+    let addr = sunucu_ac(st).await;
+    let (kod, govde) = tokio::task::spawn_blocking(move || {
+        gonder(
+            addr,
+            serde_json::json!({
+                "model": "auto",
+                "messages": [{"role": "user", "content": "Işık"}]
+            }),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(kod, 503, "{govde}");
+    assert!(
+        govde.contains("kullanilabilir saglayici bulunamadi"),
+        "{govde}"
+    );
+}
+
+#[tokio::test]
+async fn dolu_havuz_hesabi_acik_servis_isteginde_surucu_baslatmaz() {
+    let mut st = durum();
+    Arc::get_mut(&mut st).unwrap().kota_ayar.tavan_gun_istek = Some(1);
+    for hesap in ["ucretsiz@ornek.test", "ikinci@ornek.test"] {
+        st.defter
+            .yaz(hesap, "gemini", kervan_saglayici::kota::Sonuc::Basari, None)
+            .await;
+    }
+    let addr = sunucu_ac(st).await;
+    let [(sabit_kod, sabit_govde), (genel_kod, genel_govde)] =
+        tokio::task::spawn_blocking(move || {
+            ["kervan/gemini@ucretsiz@ornek.test", "kervan/gemini"].map(|model| {
+                gonder(
+                    addr,
+                    serde_json::json!({
+                        "model": model,
+                        "messages": [{"role": "user", "content": "Işık"}]
+                    }),
+                )
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(sabit_kod, 429, "{sabit_govde}");
+    assert_eq!(genel_kod, 503, "{genel_govde}");
+    assert!(!genel_govde.contains("SURUCU ARIZASI"), "{genel_govde}");
+}
+
+/// Havuzda TANIMLI hesap, eklenti hiç yokken kapıya TAKILMAZ.
 ///
 /// Hesap model kimliğine eklenir (`kervan/gemini@ucretsiz@ornek.test` değil —
 /// ayırıcı `@` olduğu için profil adı e-postaysa kimlik `kervan/gemini@<eposta>`

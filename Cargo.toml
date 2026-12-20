@@ -57,9 +57,10 @@ anyhow.workspace = true
 axum.workspace = true
 tokio.workspace = true
 toml.workspace = true
+serde_json.workspace = true
+ureq = { version = "3.4.2", default-features = false, features = ["json"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 divan = { version = "5.0.2", package = "codspeed-divan-compat" }
 
 [[bench]]

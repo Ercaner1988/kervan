@@ -117,6 +117,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/messages", post(crate::messages::messages))
         .route("/health", get(|| async { "ok" }))
         .route("/telemetri", get(telemetri_handler))
+        .route("/kervan/durum", get(istemci_durumu))
         // Zcode tarzı dinamik bakiye ve hediye token takibi
         .route("/bakiye", get(bakiye_handler))
         .route("/bakiye/hediye", post(bakiye_hediye_handler))
@@ -172,6 +173,25 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+async fn istemci_durumu(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (toplam, basarili, gecikme) = st.router.metrik_ozeti().await;
+    let kota = kota_anlik_goruntuleri(&st).await;
+    let mut kalan: Vec<_> = kota
+        .values()
+        .map(|s| kervan_havuz::kota_duyarli::kalan_yuzde(Some(s)))
+        .collect();
+    kalan.sort_by(f64::total_cmp);
+    Json(serde_json::json!({
+        "strateji": st.router.strategy.read().await.as_str(),
+        "toplam_istek": toplam,
+        "basarili_istek": basarili,
+        "ortalama_gecikme_ms": gecikme,
+        "havuz_yuvalari": st.pool.slots.len(),
+        "bagli_sekmeler": st.eklenti_hub.bagli_hesaplar().await.len(),
+        "kalan_yuzdeler": kalan,
+    }))
+}
+
 async fn telemetri_handler(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let strat = *st.router.strategy.read().await;
     let tasarruf = st.compressor.toplam_tasarruf_orani();
@@ -222,7 +242,10 @@ async fn yonlendirme_adaylari(st: &Arc<AppState>) -> Vec<String> {
 /// Aynı `execution_key` iki kez üretilmez: `Pool::slots` içinde aynı
 /// (sağlayıcı, hesap) çifti zaten tekildir, ama eklenti sekmesi ile havuz aynı
 /// profili gösterebildiği için tekilleştirme yapılır.
-pub(crate) async fn yonlendirme_hedefleri(st: &Arc<AppState>) -> Vec<crate::router::Hedef> {
+pub(crate) async fn yonlendirme_hedefleri(
+    st: &Arc<AppState>,
+    web_hesaplari: Option<&[String]>,
+) -> Vec<crate::router::Hedef> {
     let mut hedefler: Vec<crate::router::Hedef> = Vec::new();
     let mut eklenen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut ekle = |h: crate::router::Hedef, eklenen: &mut std::collections::HashSet<String>| {
@@ -237,11 +260,16 @@ pub(crate) async fn yonlendirme_hedefleri(st: &Arc<AppState>) -> Vec<crate::rout
             &mut eklenen,
         );
     }
-    for sekme in st.eklenti_hub.bagli_sekmeler().await {
-        // `bagli_sekmeler` sağlayıcı adı döndürüyor; hesap kimliği ayrı uçtan
-        // (`bagli_hesaplar`) geliyor ve `auto` yolunda hesap seçimi havuz
-        // üzerinden yapılır. Sağlayıcı düzeyinde kalır.
-        ekle(crate::router::Hedef::saglayici(&sekme), &mut eklenen);
+    if let Some(hesaplar) = web_hesaplari {
+        for hesap in hesaplar {
+            if let Some((saglayici, profil)) = hesap.split_once(':') {
+                ekle(crate::router::Hedef::hesap(saglayici, profil), &mut eklenen);
+            }
+        }
+    } else {
+        for sekme in st.eklenti_hub.bagli_sekmeler().await {
+            ekle(crate::router::Hedef::saglayici(&sekme), &mut eklenen);
+        }
     }
     for rest_ad in st.rest_hedefleri.keys() {
         ekle(crate::router::Hedef::saglayici(rest_ad), &mut eklenen);
@@ -266,74 +294,70 @@ pub(crate) async fn kota_anlik_goruntuleri(
     st: &Arc<AppState>,
 ) -> std::collections::HashMap<String, kervan_havuz::kota_duyarli::KotaSnapshot> {
     let mut harita = std::collections::HashMap::new();
-    let t5 = st.kota_ayar.tavan_5saat_istek;
-    let th = st.kota_ayar.tavan_hafta_istek;
-    let tg = st.kota_ayar.tavan_gun_istek;
-    if t5.is_none() && th.is_none() && tg.is_none() && st.kota_ayar.saglayici_tavan.is_empty() {
-        return harita;
+    let tavanlar = hesap_kota_tavanlari(&st.kota_ayar);
+    if tavanlar.iter().any(Option::is_some) {
+        for (saglayici, profil) in kota_hesaplari(st).await {
+            let goruntu = kota_goruntusu(st, &profil, &saglayici, tavanlar).await;
+            harita.insert(
+                crate::router::hedef_anahtari(&saglayici, Some(&profil)),
+                goruntu,
+            );
+        }
     }
-    // (hesap, sağlayıcı, 5s tavanı, hafta tavanı, gün tavanı) beşlisinden anlık
-    // görüntü kurar. Tarayıcı hesabı = hesap başına tavan; REST = sağlayıcı başına.
-    // Sayı → doluluk eşlemesi `KotaSnapshot::anlik_goruntu` içinde (orada test edilir).
-    macro_rules! goruntu {
-        ($harita:expr, $hesap:expr, $saglayici:expr, $t5:expr, $th:expr, $tg:expr) => {{
-            let bes = match $t5 {
-                Some(t) => Some((
-                    st.defter
-                        .son_izler($hesap, $saglayici, 5 * 3600)
-                        .await
-                        .len(),
-                    t,
-                )),
-                None => None,
-            };
-            let hafta = match $th {
-                Some(t) => Some((
-                    st.defter
-                        .son_izler($hesap, $saglayici, 7 * 24 * 3600)
-                        .await
-                        .len(),
-                    t,
-                )),
-                None => None,
-            };
-            // Günlük pencere = geriye dönük 24 saat. Gün sayan sağlayıcının
-            // (OpenRouter) takvim günü sıfırlaması bilinmediği için bu daha sıkı.
-            let gun = match $tg {
-                Some(t) => Some((
-                    st.defter
-                        .son_izler($hesap, $saglayici, 24 * 3600)
-                        .await
-                        .len(),
-                    t,
-                )),
-                None => None,
-            };
-            if bes.is_some() || hafta.is_some() || gun.is_some() {
-                $harita.insert(
-                    crate::router::hedef_anahtari($saglayici, Some($hesap)),
-                    kervan_havuz::kota_duyarli::KotaSnapshot::anlik_goruntu(bes, hafta, gun),
-                );
-            }
-        }};
-    }
-    for slot in &st.pool.slots {
-        goruntu!(harita, &slot.hesap_adi, &slot.provider.ad, t5, th, tg);
-    }
-    // REST hedefi: hesap kimliği yok, defter anahtarı sağlayıcı adının kendisi.
-    // Sıralamadaki `execution_key` de yalın sağlayıcı adıdır (Hedef::saglayici),
-    // bu yüzden aynı haritaya çakışmadan girer.
     for (ad, t) in &st.kota_ayar.saglayici_tavan {
-        goruntu!(
-            harita,
-            ad,
-            ad,
-            t.tavan_5saat_istek,
-            t.tavan_hafta_istek,
-            t.tavan_gun_istek
-        );
+        let tavanlar = [t.tavan_5saat_istek, t.tavan_hafta_istek, t.tavan_gun_istek];
+        if tavanlar.iter().any(Option::is_some) {
+            harita.insert(ad.clone(), kota_goruntusu(st, ad, ad, tavanlar).await);
+        }
     }
     harita
+}
+
+async fn kota_hesaplari(st: &AppState) -> std::collections::BTreeSet<(String, String)> {
+    let mut hesaplar: std::collections::BTreeSet<_> = st
+        .pool
+        .slots
+        .iter()
+        .map(|slot| (slot.provider.ad.clone(), slot.hesap_adi.clone()))
+        .collect();
+    for hesap in st.eklenti_hub.bagli_hesaplar().await {
+        if let Some((saglayici, profil)) = hesap.split_once(':') {
+            hesaplar.insert((saglayici.into(), profil.into()));
+        }
+    }
+    hesaplar
+}
+
+pub(crate) fn hesap_kota_tavanlari(kota: &crate::config::Kota) -> [Option<u64>; 3] {
+    [
+        kota.tavan_5saat_istek,
+        kota.tavan_hafta_istek,
+        kota.tavan_gun_istek,
+    ]
+}
+
+pub(crate) async fn kota_goruntusu(
+    st: &AppState,
+    hesap: &str,
+    saglayici: &str,
+    tavanlar: [Option<u64>; 3],
+) -> kervan_havuz::kota_duyarli::KotaSnapshot {
+    let mut doluluk = [None; 3];
+    for ((hedef, tavan), saniye) in
+        doluluk
+            .iter_mut()
+            .zip(tavanlar)
+            .zip([5 * 3600, 7 * 24 * 3600, 24 * 3600])
+    {
+        if let Some(tavan) = tavan {
+            *hedef = Some((
+                st.defter.son_izler(hesap, saglayici, saniye).await.len(),
+                tavan,
+            ));
+        }
+    }
+    let [bes_saat, hafta, gun] = doluluk;
+    kervan_havuz::kota_duyarli::KotaSnapshot::anlik_goruntu(bes_saat, hafta, gun)
 }
 
 async fn yonlendirme_durum(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -341,7 +365,7 @@ async fn yonlendirme_durum(State(st): State<Arc<AppState>>) -> Json<serde_json::
     let adaylar = yonlendirme_adaylari(&st).await;
     Json(serde_json::json!({
         "strateji": strat.as_str(),
-        "desteklenir": strat.desteklenir(),
+        "desteklenir": strat.kervanda_desteklenir(),
         "adaylar": adaylar,
         "kullanilabilir": crate::router::RoutingStrategy::KAMUYA_ACIK,
     }))
@@ -376,7 +400,7 @@ async fn yonlendirme_sec(
             Json(serde_json::json!({
                 "ok": true,
                 "strateji": s.as_str(),
-                "desteklenir": s.desteklenir(),
+                "desteklenir": s.kervanda_desteklenir(),
             }))
             .into_response()
         }
@@ -421,14 +445,16 @@ async fn bakiye_hediye_handler(
 
 async fn kota_ozeti(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let mut liste = Vec::new();
-    for slot in st.pool.slots.iter() {
-        let o = st.defter.ozet(&slot.hesap_adi, &slot.provider.ad).await;
-        // Saglayici adi ZORUNLU: ozet artik hesap+saglayici cifti icin cikiyor, yani
-        // ayni hesabin dort satiri dort ayri sayi tasiyor. Adi basmazsak cikti
-        // ayirt edilemez dort ayni satir gibi gorunur.
+    for (saglayici, profil) in kota_hesaplari(&st).await {
+        let o = st.defter.ozet(&profil, &saglayici).await;
         liste.push(serde_json::json!({
-            "hesap": slot.hesap_adi,
-            "saglayici": slot.provider.ad,
+            "hesap": profil,
+            "saglayici": saglayici,
+            "tavan": {
+                "tavan_5saat_istek": st.kota_ayar.tavan_5saat_istek,
+                "tavan_hafta_istek": st.kota_ayar.tavan_hafta_istek,
+                "tavan_gun_istek": st.kota_ayar.tavan_gun_istek,
+            },
             "kullanim": o,
         }));
     }
@@ -454,9 +480,12 @@ async fn kota_ozeti(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> 
 async fn accounts(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let mut liste = Vec::new();
     for (i, slot) in st.pool.slots.iter().enumerate() {
-        let s = slot.state.lock().await;
+        let mut s = slot.state.lock().await;
+        let simdi = std::time::Instant::now();
+        let hazir = s.hazir_zamani(simdi, &st.pool.pacing);
         liste.push(serde_json::json!({
             "index": i,
+            "bekliyor": hazir.is_some_and(|t| t > simdi),
             "name": slot.hesap_adi,
             // Ayni kimlik numarasini paylasan yuvalar TEK tarayiciyi paylasir;
             // sekmeleri farklidir.
@@ -1341,6 +1370,16 @@ mod tests {
 
         // 1) Tavan YOK: sinyal üretilmez, halka kapalı → sıra dokunulmaz.
         let sinyalsiz = kur("defter1.log", None).await;
+        {
+            let mut hesap = sinyalsiz.pool.slots[0].state.lock().await;
+            let simdi = std::time::Instant::now();
+            hesap.recent = vec![simdi - Duration::from_secs(3601), simdi];
+            hesap.not_before = Some(simdi + Duration::from_secs(120));
+        }
+        let Json(liste) = accounts(State(sinyalsiz.clone())).await;
+        assert_eq!(liste["accounts"][0]["son_saatte"], 1);
+        assert_eq!(liste["accounts"][0]["bekliyor"], true);
+        assert_eq!(liste["accounts"][1]["bekliyor"], false);
         let harita = kota_anlik_goruntuleri(&sinyalsiz).await;
         assert!(
             harita.is_empty(),
@@ -1351,7 +1390,18 @@ mod tests {
         assert_eq!(s[0].connection_id.as_deref(), Some(dolu));
 
         // 2) Tavan VAR: 48/60 dolu hesap, 2/60 boş hesabın arkasına düşer.
-        let tavanli = kur("defter2.log", Some(60)).await;
+        let mut tavanli = kur("defter2.log", Some(60)).await;
+        Arc::get_mut(&mut tavanli)
+            .unwrap()
+            .kota_ayar
+            .saglayici_tavan
+            .entry("rest".into())
+            .or_default()
+            .tavan_gun_istek = Some(1);
+        tavanli
+            .defter
+            .yaz("rest", "rest", crate::kota::Sonuc::Basari, None)
+            .await;
         let harita = kota_anlik_goruntuleri(&tavanli).await;
         let anahtar = crate::router::hedef_anahtari("gemini", Some(dolu));
         let snap = harita
@@ -1362,6 +1412,23 @@ mod tests {
             (u5 - 0.8).abs() < 1e-9,
             "5 saatlik doluluk 0,8 olmalı: {u5}"
         );
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        for ad in ["Şule", "Işık"] {
+            tavanli
+                .eklenti_hub
+                .sekme_kaydet("gemini".into(), ad.into(), tx.clone())
+                .await;
+        }
+        let Json(durum) = istemci_durumu(State(tavanli.clone())).await;
+        assert_eq!(durum["bagli_sekmeler"], 2);
+        assert!(!durum.to_string().contains("Şule"));
+        assert_eq!(durum["kalan_yuzdeler"][0], 0.0);
+        assert_eq!(durum["kalan_yuzdeler"][1], 20.0);
+        assert_eq!(
+            kervan_havuz::kota_duyarli::kalan_yuzde(harita.get("rest")),
+            0.0
+        );
+        assert!(!durum.to_string().contains(dolu));
         tavanli.router.kota_sinyalleri_besle(harita).await;
         let s = tavanli.router.hedef_sirasi(&adaylar).await;
         assert_eq!(

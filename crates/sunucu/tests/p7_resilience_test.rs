@@ -120,9 +120,6 @@ async fn p7_ardisik_5xx_kesici_503_ve_sayac_sabit() {
     });
 
     let env_key_name = "TEST_P7_BREAKER_SERVER_KEY";
-    unsafe {
-        std::env::set_var(env_key_name, "test-p7-breaker-key");
-    }
 
     let mut rest_hedefleri = std::collections::HashMap::new();
     rest_hedefleri.insert(
@@ -147,7 +144,12 @@ async fn p7_ardisik_5xx_kesici_503_ve_sayac_sabit() {
             yari_acik_izin: 1,
         }),
     );
-    let yukari = kervan_yukari::Yukari::yeni_direncli(direnc);
+    let yukari = kervan_yukari::Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| {
+            (ad == env_key_name).then(|| "test-p7-breaker-key".to_owned())
+        }),
+    );
     let state = kur_test_state(rest_hedefleri, yukari);
 
     let app = server::router(state);
@@ -258,9 +260,6 @@ async fn p7_429_retry_after_ve_soguma_kervan() {
     });
 
     let env_key_name = "TEST_P7_RETRY_SERVER_KEY";
-    unsafe {
-        std::env::set_var(env_key_name, "test-p7-retry-key");
-    }
 
     let mut rest_hedefleri = std::collections::HashMap::new();
     rest_hedefleri.insert(
@@ -276,7 +275,15 @@ async fn p7_429_retry_after_ve_soguma_kervan() {
         },
     );
 
-    let state = kur_test_state(rest_hedefleri, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_hedefleri,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| {
+                (ad == env_key_name).then(|| "test-p7-retry-key".to_owned())
+            }),
+        ),
+    );
 
     let app = server::router(state);
     let server_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -338,9 +345,6 @@ async fn p7_429_retry_after_ve_soguma_kervan() {
 async fn p7_hata_temizligi_ve_anahtar_sizdirmazligi() {
     let gizli_anahtar = "sk-super-secret-vault-key-88776655";
     let env_key_name = "TEST_P7_LEAK_SERVER_KEY";
-    unsafe {
-        std::env::set_var(env_key_name, gizli_anahtar);
-    }
 
     let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();
@@ -412,7 +416,13 @@ async fn p7_hata_temizligi_ve_anahtar_sizdirmazligi() {
         },
     );
 
-    let state = kur_test_state(rest_hedefleri, kervan_yukari::Yukari::new());
+    let state = kur_test_state(
+        rest_hedefleri,
+        kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            std::sync::Arc::new(move |ad| (ad == env_key_name).then(|| gizli_anahtar.to_owned())),
+        ),
+    );
 
     let app = server::router(state);
     let server_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

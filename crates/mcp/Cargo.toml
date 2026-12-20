@@ -6,6 +6,8 @@ license.workspace = true
 description = "Kervan MCP sunucusu, görev sınıflandırıcı ve istem sıkıştırıcı"
 
 [dependencies]
+kervan-havuz = { path = "../havuz" }
 serde.workspace = true
 serde_json.workspace = true
 katla.workspace = true
+ureq = { version = "3.4.2", default-features = false, features = ["json"] }

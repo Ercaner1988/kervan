@@ -234,18 +234,35 @@ test("kısalma sonrası yeniden büyüme metni TEKRAR etmez", async () => {
 }, 30000);
 
 test("devralınan istekte yanıt gelmezse 45 sn'de açık hata verilir", async () => {
+  const baslangic = Date.now();
+  let simdi = baslangic;
+  let yokla;
+  let aralik;
+  const zaman = {
+    Date: class extends Date { static now() { return simdi; } },
+    setInterval: (islev, ms) => {
+      yokla = islev;
+      aralik = ms;
+      return 1;
+    },
+    clearInterval: () => { yokla = undefined; },
+  };
   const depo = new Map([
-    ["kervanBekleyenPerplexity", { id: "q5", istem: "yanitsiz", zaman: Date.now() }]
+    ["kervanBekleyenPerplexity", { id: "q5", istem: "Şule", zaman: baslangic }]
   ]);
-  const { api } = sayfaKur("<div id='bos'></div>", { dosyalar: DIZIN, depo });
-
-  for (let i = 0; i < 260 && !gonder(api, { type: "TAB_ERROR", id: "q5" }); i++) {
-    await bekle(250);
-  }
+  const { api } = sayfaKur("<div id='bos'></div>", { dosyalar: DIZIN, depo, zaman });
+  await Bun.sleep(0);
+  expect(aralik).toBe(1000);
+  simdi = baslangic + 45_000;
+  yokla();
+  expect(gonder(api, { type: "TAB_ERROR", id: "q5" })).toBeUndefined();
+  simdi += aralik;
+  yokla();
+  expect(yokla).toBeUndefined();
   const hata = gonder(api, { type: "TAB_ERROR", id: "q5" });
   expect(hata).toBeDefined();
   expect(hata.mesaj).toContain("45 sn içinde yanıt metni okunamadı");
   expect(hata.mesaj).toContain("'.prose' öğe=0");
   // Hata adresi taşımalı: hangi sayfada beklediğimiz görünsün.
   expect(hata.mesaj).toContain("adres=");
-}, 90000);
+});

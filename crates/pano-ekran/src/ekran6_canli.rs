@@ -111,12 +111,9 @@ fn hesaplar_kolon(ui: &mut Ui, durum: &CanliDurum, secim: &mut CanliSecim) {
                     hesap_sec(secim, hesap);
                 }
                 ui.label(
-                    RichText::new(format!(
-                        "{} · {}/{} istek · son saat {}",
-                        hesap.saglayici, hesap.istek_sayisi, hesap.saatlik_tavan, hesap.son_saatte
-                    ))
-                    .size(10.0)
-                    .color(Color32::GRAY),
+                    RichText::new(format!("{} · Eklenti kotası ölçülmedi", hesap.saglayici))
+                        .size(10.0)
+                        .color(Color32::GRAY),
                 );
                 if let Some(neden) = &hesap.duraklatildi {
                     ui.label(

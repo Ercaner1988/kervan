@@ -130,11 +130,16 @@
     kap.textContent = "";
     const accounts = hesapListesi(durum);
     const duraklatilan = accounts.filter((a) => a.duraklatildi || a.paused || a.paused_reason).length;
-    const hesaplar = Array.isArray(durum.eklenti?.hesaplar) ? durum.eklenti.hesaplar : [];
+    const mevcut = Array.isArray(durum.accounts) || Array.isArray(durum.accounts?.accounts);
+    const profiller = durum.eklenti?.hesaplar;
+    const ozet = durum.ozet;
     kap.append(
-      olcuKarti(accounts.length, "havuz hesabı"),
-      olcuKarti(duraklatilan, "duraklatılmış"),
-      olcuKarti(hesaplar.length, "bağlı web hesabı"),
+      olcuKarti(mevcut ? accounts.length : "—", "havuz hesabı"),
+      olcuKarti(mevcut ? duraklatilan : "—", "duraklatılmış"),
+      olcuKarti(ozet?.bagli_sekmeler ?? (Array.isArray(profiller) ? profiller.length : "—"), "bağlı web hesabı"),
+      olcuKarti(ozet?.toplam_istek ?? "—", "toplam istek"),
+      olcuKarti(ozet?.basarili_istek ?? "—", "başarılı istek"),
+      olcuKarti(ozet?.ortalama_gecikme_ms ?? "—", "ortalama gecikme (ms)"),
       olcuKarti(durum.telemetri?.token_tasarruf_orani_yuzde ?? "—", "token tasarrufu"),
     );
   };
@@ -189,14 +194,18 @@
       if (hesap.provider ?? hesap.saglayici) ayrinti.push(hesap.provider ?? hesap.saglayici);
       const istek = hesap.istek_sayisi ?? hesap.requests;
       if (Number.isFinite(istek)) ayrinti.push(`${istek} istek`);
+      if (Number.isFinite(hesap.son_saatte)) {
+        const tavan = hesap.saatlik_tavan === 0 ? "sınırsız" : hesap.saatlik_tavan ?? "—";
+        ayrinti.push(`Son saat: ${hesap.son_saatte} · Tavan: ${tavan}`);
+      }
       if (typeof hesap.duraklatildi === "string") ayrinti.push(`neden: ${hesap.duraklatildi}`);
       if (ayrinti.length) sol.append(eleman("div", "alt", ayrinti.join(" · ")));
 
       const sag = eleman("div", "sag");
       const rozet = eleman(
         "span",
-        `rozet${duraklatildi ? " duraklatildi" : " acik"}`,
-        duraklatildi ? "duraklatıldı" : "etkin",
+        `rozet${duraklatildi || hesap.bekliyor ? " duraklatildi" : " acik"}`,
+        duraklatildi ? "duraklatıldı" : hesap.bekliyor ? "bekliyor" : "etkin",
       );
       const dugme = eleman("button", duraklatildi ? "birincil" : "tehlike", duraklatildi ? "Devam" : "Duraklat");
       dugme.addEventListener("click", () =>
@@ -652,7 +661,7 @@
     const acik = durum.kervan === true;
     $("#nokta").className = `nokta ${acik ? "acik" : "kapali"}`;
     $("#durumYazi").textContent = acik
-      ? `açık · ${sonDurum?.telemetri?.aktif_yonlendirme_stratejisi ?? "—"}`
+      ? `açık · ${durum.ozet?.strateji ?? durum.yonlendirme?.strateji ?? durum.telemetri?.aktif_yonlendirme_stratejisi ?? "—"}`
       : "kapalı";
     $("#baslat").classList.toggle("gizli", acik);
     $("#icerik").classList.toggle("gizli", !acik);

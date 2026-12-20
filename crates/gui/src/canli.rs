@@ -185,6 +185,33 @@ impl CanliDepo {
     }
 }
 
+fn hesap_durumu(eklenti: bool, bekleme: Option<Duration>) -> HesapDurumu {
+    if eklenti {
+        return HesapDurumu::Bagli;
+    }
+    match bekleme {
+        None => HesapDurumu::Duraklatildi,
+        Some(Duration::ZERO) => HesapDurumu::Hazir,
+        Some(d) => HesapDurumu::Bekliyor {
+            kalan_dk: u32::try_from(d.as_millis().div_ceil(60000).max(1)).unwrap_or(u32::MAX),
+        },
+    }
+}
+
+#[test]
+fn bekleme_hazir_gorunmez() {
+    assert_eq!(hesap_durumu(true, None), HesapDurumu::Bagli);
+    assert_eq!(hesap_durumu(false, None), HesapDurumu::Duraklatildi);
+    assert_eq!(
+        hesap_durumu(false, Some(Duration::ZERO)),
+        HesapDurumu::Hazir
+    );
+    assert_eq!(
+        hesap_durumu(false, Some(Duration::from_millis(60001))),
+        HesapDurumu::Bekliyor { kalan_dk: 2 }
+    );
+}
+
 fn simdi_sn() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -217,8 +244,14 @@ async fn yokla(state: &AppState, port: u16) -> (CanliDurum, Ozet) {
 
     // 2. Havuz yuvaları (tarayıcı sürücülü hesaplar). Bunlar eklenti hesabı
     //    değildir: panelde görünür ama istek sabitlemek için seçilemez.
+    let mut beklemeler = vec![None; hesaplar.len()];
     for slot in &state.pool.slots {
-        let s = slot.state.lock().await;
+        let mut s = slot.state.lock().await;
+        let simdi = Instant::now();
+        beklemeler.push(
+            s.hazir_zamani(simdi, &state.pool.pacing)
+                .map(|t| t.saturating_duration_since(simdi)),
+        );
         hesaplar.push(CanliHesap {
             anahtar: String::new(),
             profil: slot.hesap_adi.clone(),
@@ -267,20 +300,22 @@ async fn yokla(state: &AppState, port: u16) -> (CanliDurum, Ozet) {
     // 4. Diğer ekranların özeti (artık canlı).
     let ozet_hesaplar: Vec<HesapOzeti> = hesaplar
         .iter()
-        .map(|h| HesapOzeti {
+        .zip(beklemeler)
+        .map(|(h, bekleme)| HesapOzeti {
             ad: if h.bagli {
                 h.profil.clone()
             } else {
                 format!("{} (havuz)", h.profil)
             },
             saglayicilar: vec![h.saglayici.clone()],
-            durum: if h.duraklatildi.is_some() {
-                HesapDurumu::InsanKapisi
-            } else {
-                HesapDurumu::Hazir
-            },
+            durum: hesap_durumu(h.bagli, bekleme),
             saatlik_tavan: h.saatlik_tavan,
-            kota_penceresi: String::new(),
+            tavan_biliniyor: !h.bagli,
+            kota_penceresi: if h.bagli {
+                "Eklenti kullanımı ölçülmedi".into()
+            } else {
+                format!("Son 60 dakika: {} istek", h.son_saatte)
+            },
         })
         .collect();
     let mut modeller: Vec<String> = Vec::new();
@@ -299,11 +334,10 @@ async fn yokla(state: &AppState, port: u16) -> (CanliDurum, Ozet) {
     //    ekranlar "0 istek / %100 başarı / 0 ms" uyduruyordu (G3/G4/G8).
     let (metrik_toplam, metrik_basarili, metrik_gecikme) = state.router.metrik_ozeti().await;
 
-    // 6. Aktif strateji + 21 strateji adı (20 kamu + 1 dahili).
+    // 6. Aktif strateji ve kullanıcıya açık seçenekler.
     let aktif_strateji = state.router.strategy.read().await.as_str().to_string();
     let stratejiler: Vec<String> = kervan_sunucu::router::RoutingStrategy::KAMUYA_ACIK
         .iter()
-        .chain(kervan_sunucu::router::RoutingStrategy::DAHILI.iter())
         .map(|s| (*s).to_string())
         .collect();
 

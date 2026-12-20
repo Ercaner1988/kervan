@@ -98,10 +98,14 @@ async fn test_p7_ardisik_5xx_kesiciyi_acar() {
             yari_acik_izin: 1,
         }),
     );
-    let yukari = Yukari::yeni_direncli(direnc);
 
     let env_key = "TEST_P7_BREAKER_KEY";
-    unsafe { std::env::set_var(env_key, "sk-test-breaker-key-123") };
+    let yukari = Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| {
+            (ad == env_key).then(|| "sk-test-breaker-key-123".to_owned())
+        }),
+    );
 
     let hedef = Hedef {
         ad: "test-breaker-hedef".to_string(),
@@ -157,10 +161,12 @@ async fn test_p7_429_retry_after_ve_soguma() {
 
     let test_saati = Arc::new(TestSaati::yeni(Instant::now()));
     let direnc = DirencYoneticisi::yeni(test_saati.clone(), None);
-    let yukari = Yukari::yeni_direncli(direnc);
 
     let env_key = "TEST_P7_RETRY_KEY";
-    unsafe { std::env::set_var(env_key, "sk-test-retry-key-456") };
+    let yukari = Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| (ad == env_key).then(|| "sk-test-retry-key-456".to_owned())),
+    );
 
     let hedef = Hedef {
         ad: "test-retry-hedef".to_string(),
@@ -232,10 +238,12 @@ async fn test_p7_4xx_hata_kesiciyi_etkilemez() {
             yari_acik_izin: 1,
         }),
     );
-    let yukari = Yukari::yeni_direncli(direnc);
 
     let env_key = "TEST_P7_4XX_KEY";
-    unsafe { std::env::set_var(env_key, "sk-test-4xx-key-789") };
+    let yukari = Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| (ad == env_key).then(|| "sk-test-4xx-key-789".to_owned())),
+    );
 
     let hedef = Hedef {
         ad: "test-4xx-hedef".to_string(),
@@ -266,7 +274,6 @@ async fn test_p7_4xx_hata_kesiciyi_etkilemez() {
 async fn test_p7_hata_temizligi_ve_anahtar_sizdirmazligi() {
     let gizli_anahtar = "sk-super-gizli-anahtar-xyz-998877";
     let env_key = "TEST_P7_SECRET_KEY_ENV";
-    unsafe { std::env::set_var(env_key, gizli_anahtar) };
 
     // Sahte sunucu hata gövdesinde anahtarı ve iç dosya yolunu yankılar
     let sahte_hata_govdesi = format!(
@@ -276,7 +283,10 @@ async fn test_p7_hata_temizligi_ve_anahtar_sizdirmazligi() {
 
     let (url, _) = baslat_sahte_sunucu_sayacli(401, "Unauthorized", sahte_hata_govdesi, vec![]);
 
-    let yukari = Yukari::new();
+    let yukari = Yukari::yeni_cozuculu(
+        Default::default(),
+        std::sync::Arc::new(move |ad| (ad == env_key).then(|| gizli_anahtar.to_owned())),
+    );
     let hedef = Hedef {
         ad: "test-leak-hedef".to_string(),
         bicim: "openai".to_string(),
@@ -362,9 +372,12 @@ async fn test_p7_yari_acik_4xx_sonrasi_kilitlenmez() {
             yari_acik_izin: 1,
         }),
     );
-    let yukari = Yukari::yeni_direncli(direnc);
+
     let env_key = "TEST_P7_YARI_ACIK_KEY";
-    unsafe { std::env::set_var(env_key, "sk-test-yari-acik-123") };
+    let yukari = Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| (ad == env_key).then(|| "sk-test-yari-acik-123".to_owned())),
+    );
 
     // Aynı ad = aynı kesici; yalnız yukarı akış adresi değişir.
     let hedef = |taban_url: String| Hedef {
@@ -450,9 +463,13 @@ async fn test_p7_yari_acik_akista_istemci_ayrilinca_kilitlenmez() {
             yari_acik_izin: 1,
         }),
     );
-    let yukari = Yukari::yeni_direncli(direnc);
+
     let env_key = "TEST_P7_YARI_ACIK_AYRILMA_KEY";
-    unsafe { std::env::set_var(env_key, "sk-test-ayrilma-123") };
+    let yukari = Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| (ad == env_key).then(|| "sk-test-ayrilma-123".to_owned())),
+    );
+
     let hedef = |taban_url: String| Hedef {
         ad: "test-yari-acik-ayrilma".to_string(),
         bicim: "openai".to_string(),
@@ -520,9 +537,13 @@ async fn test_p7_claude_akis_hata_olayi_yutulmaz() {
             yari_acik_izin: 1,
         }),
     );
-    let yukari = Yukari::yeni_direncli(direnc);
+
     let env_key = "TEST_P7_CLAUDE_HATA_OLAYI_KEY";
-    unsafe { std::env::set_var(env_key, "sk-ant-hata-olayi") };
+    let yukari = Yukari::yeni_cozuculu(
+        direnc,
+        std::sync::Arc::new(move |ad| (ad == env_key).then(|| "sk-ant-hata-olayi".to_owned())),
+    );
+
     let hedef = Hedef {
         ad: "test-claude-hata-olayi".to_string(),
         bicim: "claude".to_string(),

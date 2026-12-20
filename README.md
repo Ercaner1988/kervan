@@ -144,13 +144,58 @@ Kalıcı çözüm eşzamansız istemciye geçmektir; bilinçli olarak ertelendi.
 `model: "auto"` üç kaynağı yarıştırır: bağlı eklenti sekmeleri, tarayıcı havuzu
 ve `[rest.*]` hedefleri. Strateji `[yonlendirme]` ile seçilir, çalışma anında
 `GET`/`POST /yonlendirme` ile okunur ve değiştirilir. 20 ad kabul edilir;
-üretimde sırayı fiilen değiştiren yalnız 7'si (`weighted`, `round-robin`, `p2c`,
-`random`, `strict-random`, `least-used`, `lkgp`). Kalan 13'ü: 8'i henüz
-taşınmadı (açılışta uyarı), 5'i uyarısız ama etkisiz (`cost-optimized`,
+`auto` stratejisi kalan kotayı, başarı oranını ve gecikmeyi birlikte kullanır.
+Dolu, duraklatılmış veya bekleyen havuz hesaplarını deneme sınırından önce eler;
+uygun konuşma hesabını önce tutar. Bağlı eklenti profilleri de tek tek aday olur;
+bilinen kotası dolan profil elenir ve yarım yanıtın devamı seçilen profile gider.
+Aynı profil havuzda da varsa tek hesap sayılır ve havuz kuralları uygulanır.
+Tavan bilinmiyorsa yarım ağırlık verir. Tavan tanımlıysa Auto, eklenti profili
+başına bir denemeye izin verir ve göndermeden hemen önce kotayı yeniden okur.
+Meşgul profil deneme sınırını tüketmez. `/kota`, havuz hesaplarıyla bağlı eklenti
+profillerini aynı listede, tekilleştirilmiş olarak gösterir. Bu ayırma yalnız aynı
+Kervan sürecindeki Auto eklenti denemeleri içindir; REST, WebDriver ve başka
+istemcilerin sağlayıcı kullanımı kapsam dışıdır.
+Bu strateji ile `model: "auto"` ayrı seçimlerdir. `cache-optimized`, `fusion`,
+`pipeline` henüz taşınmadı. Beş ad üretimde sırayı değiştirmez (`cost-optimized`,
 `context-optimized` — fiyat/bağlam tablosu boş; `priority`, `fill-first`,
 `context-relay` — çekirdek sırayı dokunmaz, adaylar zaten alfabetik gelir).
 Liste ve gerekçeler `kervan.toml.example`'da. Araç (`tools`) içeren isteklerde
 REST adayı varsa tarayıcı adayları elenir.
+
+## Yerel CLI ve isteğe bağlı MCP
+
+Çalışan ağ geçidine terminalden istem gönderilebilir; bu komut tarayıcı başlatmaz:
+
+```sh
+kervan --sor-yerel "Işık nedir?" --model auto --port 20129
+kervan --sor-yerel - --model kervan/gemini < istem.txt
+```
+
+`-` istemi UTF-8 standart girdiden okur. Yanıt akışsız OpenAI biçiminde JSON olarak
+standart çıktıya yazılır; HTTP hataları yalnız durum kodunu bildirir. İstem en çok
+256 KiB, yanıt en çok 1 MiB olabilir. Komut yalnız `127.0.0.1` ve seçilen porta bağlanır;
+vekil sunucu veya HTTP yönlendirmesi kullanmaz. Ağ geçidi, seçilen model için mevcut
+sağlayıcı ayarlarını kullanır. Doğrudan tarayıcıyı kullanan eski `--sor` kipi değişmedi.
+
+Çalışan `kervan --serve` süreci için `kervan --durum` ve `kervan --modeller`
+JSON döndürür. İkisi de `--port 20129` kabul eder. `--durum` yönlendiricinin
+kaydettiği denemeleri ve bilinen kalan kota yüzdelerini gösterir; hesap adlarını
+vermez. `--modeller` kilitli ve `@profil` içeren kayıtları göstermez. Yerel
+sunucu kapalıysa bu sorgular başarısız olur, sağlayıcıya istek göndermez.
+
+`kervan --mcp` aynı sorguları stdio üzerinden `kervan_durum` ve
+`kervan_modeller` olarak sunar. `2024-11-05` istemcileri metin yanıtını almaya
+devam eder; [`2025-06-18`](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+oturumlarında iki araç ayrıca çıktı şeması ve `structuredContent` döndürür.
+`kervan_yerel_dosya` varsayılan olarak
+kapalıdır. Yalnız güvenilen istemcide `KERVAN_MCP_DOSYA=1` ile açın;
+süreç yetkileriyle dosya okuma ve yazma sağlar, klasörle sınırlı değildir.
+
+- [Zed](https://zed.dev/docs/ai/mcp): Settings → AI → MCP Servers → Add Local Server.
+  Komut `kervan`, argümanlar `["--mcp"]`. PATH dışında ikilinin tam yolunu seçin.
+- [OpenCode v2](https://opencode.ai/docs/mcp-servers/): `opencode mcp add kervan -- kervan --mcp`.
+- [OpenChamber paneli](eklenti-openchamber/README.md) ayrı bir kontrol uzantısıdır.
+  MCP kaydı sohbet sağlayıcısı eklemez; OpenAI uyumlu taban `http://127.0.0.1:20129/v1`.
 
 ## 🗺 Durum ve Yol Haritası
 

@@ -58,6 +58,8 @@ fn sahte_yukari(yanit_govdesi: String) -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 fn kur_test_state(
+    anahtar_env: String,
+    anahtar: String,
     rest_hedefleri: std::collections::HashMap<String, kervan_yukari::Hedef>,
 ) -> Arc<AppState> {
     let temp_dir = std::env::temp_dir().join(format!("kervan_p5_cg_{}", rand::random::<u64>()));
@@ -91,7 +93,10 @@ fn kur_test_state(
         ),
         sayaclar: Default::default(),
         rest_hedefleri,
-        yukari: kervan_yukari::Yukari::new(),
+        yukari: kervan_yukari::Yukari::yeni_cozuculu(
+            Default::default(),
+            Arc::new(move |ad| (ad == anahtar_env).then(|| anahtar.clone())),
+        ),
         yedek_deneme: true,
         azami_deneme: 3,
         panel: Default::default(),
@@ -107,7 +112,7 @@ async fn kos(
     yanit: Value,
 ) -> (Value, Vec<String>) {
     let (taban_url, istekler) = sahte_yukari(yanit.to_string());
-    unsafe { std::env::set_var(anahtar_env, anahtar) };
+
     let ad = format!("p5-{bicim}");
     let mut rest = std::collections::HashMap::new();
     rest.insert(
@@ -124,7 +129,7 @@ async fn kos(
     );
     let dinleyici = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let adres = dinleyici.local_addr().unwrap();
-    let state = kur_test_state(rest);
+    let state = kur_test_state(anahtar_env.to_owned(), anahtar.to_owned(), rest);
     tokio::spawn(async move { axum::serve(dinleyici, server::router(state)).await.unwrap() });
 
     let yanit: Value = tokio::task::spawn_blocking(move || {

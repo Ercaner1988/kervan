@@ -82,7 +82,7 @@ function olcumCiz() {
 
   satirlar.push(["Rust kaynağı", `${sayi(o.rust.dosya)} dosya · ${sayi(o.rust.satir)} satır`]);
   satirlar.push(["Crate", sayi(o.rust.crate)]);
-  satirlar.push(["Test", `${sayi(o.test.birim)} birim · ${sayi(o.test.entegrasyon_dosyasi)} entegrasyon dosyası`]);
+  satirlar.push(["Test", `${sayi(o.test.birim)} birim · ${sayi(o.test.entegrasyon)} entegrasyon (${sayi(o.test.entegrasyon_dosyasi)} dosya); kaynakta sayılan test işaretleri`]);
   satirlar.push(["Kapı betiği / testi", `${sayi(o.kapilar.betik)} / ${sayi(o.kapilar.test)}`]);
   satirlar.push(["Mühürlü dosya", sayi(o.muhur.dosya)]);
   satirlar.push(["Mutant kuralı", sayi(o.mutant.kural)]);
@@ -123,18 +123,11 @@ function olcumCiz() {
     ]);
   }
 
-  if (o.canli_yapilandirma.var) {
-    satirlar.push([
-      "Canlı yapılandırma",
-      `${sayi(o.canli_yapilandirma.satir)} satır · ${sayi(o.canli_yapilandirma.bolumler.length)} bölüm`,
-    ]);
-  }
+  if (o.ornek_yapilandirma?.var) satirlar.push(["Örnek yapılandırma", "kervan.toml.example"]);
 
   liste.innerHTML = satirlar.map(([a, b]) => `<dt>${kacis(a)}</dt><dd>${kacis(b)}</dd>`).join("");
 
-  el("d-alan").textContent = `${VERI.degerlendirme.alanlar.length} alan`;
-  const agirlik = VERI.degerlendirme.alanlar.reduce((t, a) => t + a.agirlik, 0);
-  el("d-agirlik").textContent = sayi(agirlik);
+
 }
 
 /* ------------------------------------------------------------ 3. alanlar */
@@ -143,7 +136,13 @@ function alanCiz() {
   const kap = el("alanlar");
   kap.innerHTML = "";
 
-  const gorunen = VERI.degerlendirme.alanlar.filter((a) => SUZGEÇ === "hepsi" || a.durum === SUZGEÇ);
+  const p = VERI.degerlendirme.paydalar.find(p => p.id === el("kapsam").value);
+  const dahil = new Set(p.satirlar.filter(s => !s.disarida).map(s => s.id));
+  el("d-alan").textContent = `${dahil.size} alan`;
+  el("d-agirlik").textContent = sayi(p.agirlik);
+  const gorunen = VERI.degerlendirme.alanlar.filter(a => dahil.has(a.id))
+    .map(a => ({ ...a, ...p.yeniden?.[a.id] }))
+    .filter(a => SUZGEÇ === "hepsi" || a.durum === SUZGEÇ);
 
   if (!gorunen.length) {
     kap.innerHTML = `<p class="aciklama">Bu durumda alan yok.</p>`;
@@ -253,7 +252,7 @@ function belgeCiz() {
   const kap = el("belge");
 
   const satirlar = [
-    ["PR.md", `var · ${sayi(o.belge.pr_md_bayt)} bayt`, "İçindeki sayıların bir kısmı ölçümle çelişiyor: 20 kapı (gerçek " + o.kapilar.betik + "), 7 mutant (gerçek " + o.mutant.kural + "), sunucu ≈1240 satır (gerçek " + (o.sunucu.route ? "bakınız ölçüm" : "?") + "), 'main hiç commit almadı' (gerçek " + o.git.commit + ")."],
+    ["PR.md", `var · ${sayi(o.belge.pr_md_bayt)} bayt`, "P1–P10 tarihçesi; güncel kapı sonucu değildir."],
     ["port/durum.json", o.durum.var ? `var · ${dk(o.durum.uretim_zamani)}` : "yok", o.durum.var && o.durum.sayimlar ? `Defter: ${o.durum.sayimlar.defter_dogrulandi} doğrulanmış / ${o.durum.sayimlar.defter_planlandi} planlanmış → açık kalan var.` : ""],
     ["port/envanter.json", o.belge.envanter_var ? "var" : "yok", "Bu dosya Kervan'ın değil, referans alınan OmniRoute'un JS envanterini taşır; Kervan sayısı sanılmamalı."],
     ["kervan_gui.log", `${sayi(o.belge.kervan_gui_log_bayt)} bayt`, "Çalışma günlüğü depoda duruyor; kaynak dosya değil."],
@@ -309,6 +308,7 @@ async function basla() {
   }
 
   VERI = veri;
+  el("kapsam").onchange = alanCiz;
 
   el("uretim").textContent = "üretim: " + dk(veri.uretim);
   el("uretim").classList.remove("soluk");

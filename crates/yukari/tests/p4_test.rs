@@ -56,9 +56,6 @@ async fn p4_a2_openai_bicimli_gecis_kayipsiz_ve_derin_esit() {
 
     let gizli_anahtar = "sk-super-secret-key-987654";
     let env_adi = "TEST_KERVAN_REST_KEY";
-    unsafe {
-        std::env::set_var(env_adi, gizli_anahtar);
-    }
 
     let istemci_govdesi = json!({
         "model": "kervan/test_provider/ozel-model",
@@ -178,7 +175,10 @@ async fn p4_a2_openai_bicimli_gecis_kayipsiz_ve_derin_esit() {
         zaman_asimi: Duration::from_secs(5),
     };
 
-    let yukari = Yukari::new();
+    let yukari = Yukari::yeni_cozuculu(
+        Default::default(),
+        std::sync::Arc::new(move |ad| (ad == env_adi).then(|| gizli_anahtar.to_owned())),
+    );
     let yanit = yukari
         .gonder(&hedef, &istemci_govdesi, Some("ozel-model"))
         .await
@@ -200,10 +200,6 @@ async fn p4_a2_openai_bicimli_gecis_kayipsiz_ve_derin_esit() {
     beklenen["model"] = json!("ozel-model");
     beklenen["stream"] = json!(false);
     assert_eq!(alinan_govde, beklenen);
-
-    unsafe {
-        std::env::remove_var(env_adi);
-    }
 }
 
 // P4-A3: FR-4.3 Chat Kancası Model Çözümleme ve Ayrım

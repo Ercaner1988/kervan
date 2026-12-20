@@ -107,11 +107,13 @@ fn render_hesap_listesi(ui: &mut Ui, ozet: &Ozet, secili_hesap_indeks: &mut usiz
 
                 let durum_metni = match &h.durum {
                     HesapDurumu::Hazir => format!("● {}", h.ad),
-                    HesapDurumu::KotaBekliyor { kalan_dk } => {
-                        format!("◐ {} ({} dk ⏳)", h.ad, kalan_dk)
+                    HesapDurumu::Bagli => format!("○ {} [Bağlı]", h.ad),
+                    HesapDurumu::Bekliyor { kalan_dk } | HesapDurumu::KotaBekliyor { kalan_dk } => {
+                        format!("◐ {} (bekliyor, ≤ {} dk)", h.ad, kalan_dk)
                     }
                     HesapDurumu::GirisGerekli => format!("○ {} [Giriş Gerekli]", h.ad),
-                    HesapDurumu::InsanKapisi => format!("⚠ {} [İnsan Kapısı]", h.ad),
+                    HesapDurumu::Duraklatildi => format!("⚠ {} [Duraklatıldı]", h.ad),
+                    HesapDurumu::InsanKapisi => format!("⚠ {} [İnsan doğrulaması]", h.ad),
                 };
 
                 let baslik = RichText::new(durum_metni).color(durum_renk).strong();
@@ -187,7 +189,9 @@ fn render_hesap_ayrintisi(
                     bicim::golgeli_hane(ui).show(ui, |ui| {
                         ui.set_min_width(180.0);
                         ui.label(RichText::new("Saatlik İstek Tavanı:").size(11.0));
-                        if secili.saatlik_tavan == 0 {
+                        if !secili.tavan_biliniyor {
+                            ui.label(RichText::new("Ölçülmedi").strong().size(15.0));
+                        } else if secili.saatlik_tavan == 0 {
                             ui.label(RichText::new("Sınırsız").strong().size(15.0));
                         } else {
                             ui.label(
