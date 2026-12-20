@@ -1,5 +1,5 @@
 {
-  "uretim": "2026-12-19T21:27:34.127Z",
+  "uretim": "2026-12-20T01:54:29.803Z",
   "kaynak": {
     "varsayim": "araclar\\pano\\varsayim.json",
     "varsayim_surum": "2026-12-20"
@@ -7,13 +7,13 @@
   "uyari": "Bu dosya ÖLÇÜM DEĞİLDİR. Buradaki her yüzde, ağırlık ve hedef bir DEĞERLENDİRMEdir. olc-topla.ts bunları ölçümlerle birleştirir ama ikisini ayrı bloklarda tutar.",
   "olcum": {
     "rust": {
-      "dosya": 101,
-      "satir": 37691,
+      "dosya": 103,
+      "satir": 39476,
       "crate": 20
     },
     "test": {
-      "birim": 291,
-      "entegrasyon": 84,
+      "birim": 303,
+      "entegrasyon": 94,
       "entegrasyon_dosyasi": 25
     },
     "kapilar": {
@@ -113,11 +113,11 @@
       ]
     },
     "git": {
-      "commit": 153,
+      "commit": 158,
       "ilk": "2026-08-15|82510ae|Kervan: tarayıcı sürülü AI ağ geçidi, ilk dikey dilim",
-      "son": "2026-11-28 18:47:54 +0300|bd53e9bfd2f983f79095f98dc8d88deb634084cf|kasa: geri alma hatalarini drop ile acikca yut",
+      "son": "2026-12-20 04:46:57 +0300|66d55fb7e79ffd225ac0f5d30bb38c860daae16e|Kervan v1: hesap bazlı yönlendirme ve yerel istemci bağlantıları (#9) [skip ci]",
       "dal": "kervan-v1-75",
-      "kirli": 54
+      "kirli": 0
     },
     "ornek_yapilandirma": {
       "var": true
@@ -126,14 +126,14 @@
       "ikili": [
         {
           "yol": "target/debug/kervan.exe",
-          "bayt": 20189696,
-          "tarih": "2026-12-19"
+          "bayt": 63153664,
+          "tarih": "2026-12-20"
         }
       ]
     },
     "belge": {
       "pr_md_var": true,
-      "pr_md_bayt": 1898,
+      "pr_md_bayt": 1919,
       "kervan_gui_log_bayt": 1066869,
       "envanter_var": true
     }
