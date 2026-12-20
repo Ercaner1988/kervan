@@ -220,6 +220,21 @@ async fn otomatik_secim_yalniz_hazir_ve_elenmemis_sabiti_onceler() {
 }
 
 #[tokio::test]
+async fn kota_reddi_havuz_beklemesini_baslatmaz() {
+    let p = havuz_n(pacing(1), 1, &HashMap::new());
+    p.slots[0].state.lock().await.recent.push(Instant::now());
+    p.sabitle(9, 0).await;
+    for iz in [None, Some(9)] {
+        let sonuc = tokio::time::timeout(
+            Duration::from_millis(200),
+            p.acquire_for_hesap_izinli(iz, "gemini", None, |_| std::future::ready(None::<()>)),
+        )
+        .await;
+        assert!(matches!(sonuc, Ok(Err(e)) if e.to_string().contains("kota izni")));
+    }
+}
+
+#[tokio::test]
 async fn bekleyen_secim_sabit_hesaba_donmez() {
     let p = havuz_n(pacing(0), 2, &HashMap::new());
     p.sabitle(9, 0).await;
@@ -233,7 +248,7 @@ async fn bekleyen_secim_sabit_hesaba_donmez() {
     }
     p.kota_doldu(1, Duration::from_secs(60)).await;
     drop(kilit);
-    assert!(matches!(istek.await,Err(e) if e.to_string()=="Seçilen hesap hazır değil"));
+    assert!(matches!(istek.await, Err(e) if e.is::<HesapHazirDegil>()));
     assert_eq!(p.kapilar["gemini"].available_permits(), 1);
 }
 

@@ -320,9 +320,37 @@ fn oge_listesi(ogeler: &[OgeDurum]) -> String {
         .join(" | ")
 }
 
+fn js_bosluk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'
+            | '\u{000A}'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{000D}'
+            | '\u{0020}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// Profil adını JS `String.prototype.trim` ile aynı kuralla kırpar:
+/// U+0085'i korur, U+FEFF'i atar. Kayıt, tel anahtarı ve seçim bu kuralı kullanır.
+pub fn profil_trim(profile: &str) -> &str {
+    profile.trim_matches(js_bosluk)
+}
+
 /// Sekme anahtarı. Profil adı `:` içerebildiği için ayırıcı ilk `:`dir.
 pub fn hesap_anahtari(provider: &str, profile: &str) -> String {
-    format!("{provider}:{}", profile.trim())
+    format!("{provider}:{}", profil_trim(profile))
 }
 
 /// Zaman aşımında elde kalan yarım yanıt. Üretim `Durdur` ile kesildiği için
@@ -479,7 +507,7 @@ impl EklentiHub {
     /// Kota okuması ile sonuç kaydı arasında aynı sağlayıcı ve hesap için ikinci istek başlatılmaz.
     /// `Arc` bırakılınca izin biter; taşıyıcı yeniden bağlansa da izin değişmez.
     pub async fn kota_izni_al(&self, saglayici: &str, profil: &str) -> Option<Arc<()>> {
-        if profil.trim().is_empty() {
+        if profil_trim(profil).is_empty() {
             return None;
         }
         let anahtar = hesap_anahtari(saglayici, profil);
@@ -501,7 +529,7 @@ impl EklentiHub {
         profile: String,
         gonderici: mpsc::Sender<GidenMesaj>,
     ) {
-        let profile = profile.trim().to_owned();
+        let profile = profil_trim(&profile).to_owned();
         if profile.is_empty() {
             return;
         }
@@ -678,7 +706,7 @@ impl EklentiHub {
             );
         }
         if let Some(istenen) = istenen {
-            if istenen.trim().is_empty() {
+            if profil_trim(istenen).is_empty() {
                 bail!("Eklenti profili boş olamaz");
             }
             let aranan = hesap_anahtari(provider, istenen);
@@ -730,6 +758,7 @@ impl EklentiHub {
         dugme: Option<&str>,
         zaman_asimi: std::time::Duration,
     ) -> Result<Vec<OgeDurum>> {
+        let profil = profil_trim(profil);
         let anahtar = hesap_anahtari(provider, profil);
         let (gonderici, dusen) = {
             let mut map = self.sekmeler.lock().await;
@@ -764,6 +793,7 @@ impl EklentiHub {
         dugme: Option<&str>,
         zaman_asimi: std::time::Duration,
     ) -> Result<Vec<OgeDurum>> {
+        let profil = profil_trim(profil);
         let anahtar = hesap_anahtari(provider, profil);
         let (gonderici, dusen) = {
             let mut map = self.sekmeler.lock().await;
@@ -948,6 +978,47 @@ impl EklentiHub {
         timeout: std::time::Duration,
     ) -> Result<String> {
         let (tx_giden, profile) = self.hesap_sec(provider, profil).await?;
+        self.sor_secimli_gonder(tx_giden, provider, profile, istem, dosyalar, secim, timeout)
+            .await
+    }
+
+    /// Profilsiz `sor_secimli` için atomik seçim: `hesap_sec(None)` en-az-kullanılan
+    /// profili seçip sayar. Dönüşte seçilen profil ve isteğin sonucu ayrı taşınır;
+    /// iç hata (yarım yanıt dahil) seçilen gerçek profille eşleştirilebilir.
+    pub async fn sor_secimli_secilen(
+        &self,
+        provider: &str,
+        istem: &str,
+        dosyalar: Vec<DosyaEki>,
+        secim: &EklentiSecimi,
+        timeout: std::time::Duration,
+    ) -> Result<(String, Result<String>)> {
+        let (tx_giden, profile) = self.hesap_sec(provider, None).await?;
+        let sonuc = self
+            .sor_secimli_gonder(
+                tx_giden,
+                provider,
+                profile.clone(),
+                istem,
+                dosyalar,
+                secim,
+                timeout,
+            )
+            .await;
+        Ok((profile, sonuc))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "tel mesajı alanları tek çağrıda")]
+    async fn sor_secimli_gonder(
+        &self,
+        tx_giden: mpsc::Sender<GidenMesaj>,
+        provider: &str,
+        profile: String,
+        istem: &str,
+        dosyalar: Vec<DosyaEki>,
+        secim: &EklentiSecimi,
+        timeout: std::time::Duration,
+    ) -> Result<String> {
         // SEÇİM + İSTEM TEK KRİTİK BÖLGE: kilit olmadan B'nin tıklaması A'nın
         // doğrulamasından sonra sayfadaki modeli değiştirir ve A'nın istemi
         // B'nin modeliyle gider (2026-10-24 incelemesi).

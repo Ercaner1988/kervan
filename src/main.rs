@@ -630,10 +630,12 @@ async fn main() -> Result<()> {
 }
 
 fn komut_bul(args: &[String]) -> Option<&str> {
-    let mut kalan = args.iter().map(String::as_str);
+    let mut kalan = args.iter().map(String::as_str).peekable();
     while let Some(a) = kalan.next() {
         if DEGERLI_BAYRAKLAR.contains(&a) {
-            kalan.next();
+            if a != "--port" || !kalan.peek().is_some_and(|deger| deger.starts_with("--")) {
+                kalan.next();
+            }
             continue;
         }
         if matches!(a, "--mcp" | "mcp" | "--durum" | "--modeller") {
@@ -863,6 +865,7 @@ mod tests {
         assert_eq!(komut_bul(&v(&["--durum"])), Some("--durum"));
         assert_eq!(komut_bul(&v(&["--modeller"])), Some("--modeller"));
         assert_eq!(komut_bul(&v(&["mcp"])), Some("mcp"));
+        assert_eq!(komut_bul(&v(&["--port", "--mcp"])), Some("--mcp"));
         assert_eq!(
             komut_bul(&v(&["--port", "20129", "--durum"])),
             Some("--durum")

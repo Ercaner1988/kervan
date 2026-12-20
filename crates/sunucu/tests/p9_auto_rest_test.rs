@@ -317,12 +317,11 @@ async fn json_iste(addr: SocketAddr, govde: Value) -> Value {
         .unwrap()
 }
 
-fn sse_terminale_kadar_oku(
+fn sse_ilk_parcayi_oku(
     addr: SocketAddr,
     istek: Value,
     ilk_parca: tokio::sync::oneshot::Sender<()>,
-    terminal: tokio::sync::oneshot::Sender<()>,
-) -> String {
+) -> (BufReader<impl std::io::Read>, String) {
     let yanit = istemci()
         .post(&format!("http://{addr}/v1/chat/completions"))
         .send_json(istek)
@@ -341,6 +340,17 @@ fn sse_terminale_kadar_oku(
         }
     }
     let _ = ilk_parca.send(());
+    (oku, okunan)
+}
+
+fn sse_terminale_kadar_oku(
+    addr: SocketAddr,
+    istek: Value,
+    ilk_parca: tokio::sync::oneshot::Sender<()>,
+    terminal: tokio::sync::oneshot::Sender<()>,
+) -> String {
+    let (mut oku, mut okunan) = sse_ilk_parcayi_oku(addr, istek, ilk_parca);
+    let mut satir = String::new();
     loop {
         satir.clear();
         let n = oku.read_line(&mut satir).expect("terminal satiri okunmali");
@@ -351,6 +361,15 @@ fn sse_terminale_kadar_oku(
         }
     }
     let _ = terminal.send(());
+    okunan
+}
+
+fn sse_ilk_parcayi_oku_ve_birak(
+    addr: SocketAddr,
+    istek: Value,
+    ilk_parca: tokio::sync::oneshot::Sender<()>,
+) -> String {
+    let (_oku, okunan) = sse_ilk_parcayi_oku(addr, istek, ilk_parca);
     okunan
 }
 
@@ -373,6 +392,20 @@ async fn defter_yazimini_bekle(st: &AppState, ad: &str) -> usize {
     })
     .await
     .expect("SSE kayit gorevi deftere yazmadi")
+}
+
+async fn bilet_serbest_bekle(st: &AppState, ad: &str) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(bilet) = st.eklenti_hub.kota_izni_al(ad, ad).await {
+                drop(bilet);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("REST kabul bileti serbest kalmadi")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -489,6 +522,7 @@ async fn acik_ve_auto_rest_ayni_kota_biletini_paylasir() {
 
     let auto_kod = kod_iste(addr, arac_ekle(istek_govdesi("auto", "ucuncu"))).await;
     assert_eq!(auto_kod, 503, "Auto'da aday kalmayinca 503 donmeli");
+    bilet_serbest_bekle(st.as_ref(), "mock_auto").await;
     let acik_kod = kod_iste(addr, istek_govdesi("kervan/mock_auto", "ucuncu-acik")).await;
     assert_eq!(acik_kod, 429, "acik REST kota dolunca 429 donmeli");
     assert_eq!(
@@ -579,6 +613,7 @@ async fn auto_rest_sss_akisi_bileti_govde_ve_kayit_boyunca_tutar() {
         auto_kod, 503,
         "SSE sonrasi Auto aday kalmayinca 503 donmeli"
     );
+    bilet_serbest_bekle(st.as_ref(), "mock_auto").await;
     let acik_kod = kod_iste(addr, istek_govdesi("kervan/mock_auto", "ucuncu-acik")).await;
     assert_eq!(acik_kod, 429, "SSE sonrasi acik REST 429 donmeli");
     assert_eq!(sayac.load(Ordering::SeqCst), 1, "SSE sonrasi ust cagri yok");
@@ -589,6 +624,145 @@ async fn auto_rest_sss_akisi_bileti_govde_ve_kayit_boyunca_tutar() {
             .len(),
         1,
         "engellenen istek deftere yazilmamali"
+    );
+    eof_tx.send(()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_rest_sss_istemci_terminal_almadan_ayrilsa_da_kayit_yazar() {
+    let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up.local_addr().unwrap();
+    let sayac = Arc::new(AtomicUsize::new(0));
+    let (ilk_tx, ilk_rx) = tokio::sync::oneshot::channel();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let (eof_tx, eof_rx) = tokio::sync::oneshot::channel();
+    drop(sahte_yukari_sse_kontrollu(
+        up,
+        sayac.clone(),
+        ilk_tx,
+        done_rx,
+        eof_rx,
+    ));
+
+    let mut rest = std::collections::HashMap::new();
+    rest.insert(
+        "mock_auto".to_string(),
+        rest_hedefi("mock_auto", up_addr, "TEST_P9_AUTO_KEY"),
+    );
+    let st = durum_kota(
+        rest,
+        tavan_ayari(
+            "mock_auto",
+            SaglayiciTavan {
+                tavan_hafta_istek: Some(1),
+                ..Default::default()
+            },
+        ),
+    );
+    auto_stratejisi(st.as_ref()).await;
+    let addr = sunucu_ac(st.clone()).await;
+
+    let (ilk_parca_tx, ilk_parca_rx) = tokio::sync::oneshot::channel();
+    let ilk = tokio::task::spawn_blocking(move || {
+        sse_ilk_parcayi_oku_ve_birak(
+            addr,
+            akis_ekle(istek_govdesi("kervan/mock_auto", "akis")),
+            ilk_parca_tx,
+        )
+    });
+    bekle(ilk_rx, "ilk istek yukariya ulasmadi").await;
+    bekle(ilk_parca_rx, "ilk SSE parcasi gelmedi").await;
+    let govde = ilk.await.unwrap();
+    assert!(govde.contains("data:"), "ilk SSE parcasi gelmeli: {govde}");
+    assert_eq!(
+        st.defter
+            .son_izler("mock_auto", "mock_auto", 3600)
+            .await
+            .len(),
+        0,
+        "terminal olmadan kayit yazilmamali"
+    );
+    let ikinci_kod = kod_iste(addr, arac_ekle(istek_govdesi("auto", "ikinci"))).await;
+    assert_eq!(ikinci_kod, 503, "istemci ayrilsa da bilet tutulmali");
+    assert_eq!(
+        sayac.load(Ordering::SeqCst),
+        1,
+        "istemci ayrilinca ikinci ust cagri yok"
+    );
+
+    done_tx.send(()).unwrap();
+    let yazilan = defter_yazimini_bekle(st.as_ref(), "mock_auto").await;
+    assert_eq!(
+        yazilan, 1,
+        "istemci ayrilsa da terminal sonucu kaydedilmeli"
+    );
+
+    let auto_kod = kod_iste(addr, arac_ekle(istek_govdesi("auto", "ucuncu"))).await;
+    assert_eq!(
+        auto_kod, 503,
+        "SSE sonrasi Auto aday kalmayinca 503 donmeli"
+    );
+    bilet_serbest_bekle(st.as_ref(), "mock_auto").await;
+    let acik_kod = kod_iste(addr, istek_govdesi("kervan/mock_auto", "ucuncu-acik")).await;
+    assert_eq!(acik_kod, 429, "SSE sonrasi acik REST 429 donmeli");
+    assert_eq!(sayac.load(Ordering::SeqCst), 1, "SSE sonrasi ust cagri yok");
+    assert_eq!(
+        st.defter
+            .son_izler("mock_auto", "mock_auto", 3600)
+            .await
+            .len(),
+        1,
+        "engellenen istek deftere yazilmamali"
+    );
+    eof_tx.send(()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn yukari_openai_terminal_done_sonrasi_acik_soketi_beklemez() {
+    let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up.local_addr().unwrap();
+    let sayac = Arc::new(AtomicUsize::new(0));
+    let (ilk_tx, ilk_rx) = tokio::sync::oneshot::channel();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let (eof_tx, eof_rx) = tokio::sync::oneshot::channel();
+    drop(sahte_yukari_sse_kontrollu(
+        up,
+        sayac.clone(),
+        ilk_tx,
+        done_rx,
+        eof_rx,
+    ));
+
+    let yukari = kervan_yukari::Yukari::yeni_cozuculu(
+        Default::default(),
+        Arc::new(|ad| (ad == "TEST_P9_AUTO_KEY").then(|| "test-key".into())),
+    );
+    let hedef = rest_hedefi("mock_auto", up_addr, "TEST_P9_AUTO_KEY");
+    let istek = akis_ekle(istek_govdesi("mock_auto", "akis"));
+    let mut rx = yukari
+        .gonder_akis(&hedef, &istek, None)
+        .await
+        .expect("akis baslamali");
+    bekle(ilk_rx, "ilk istek yukariya ulasmadi").await;
+
+    let ilk = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("ilk parca gelmedi")
+        .expect("ilkan once kanal kapanmamali")
+        .expect("ilk parca hata olmamali");
+    assert!(ilk.contains("[DONE]"), "ilk icerik parcasi: {ilk}");
+    done_tx.send(()).unwrap();
+    let done = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("terminal gelmedi")
+        .expect("terminalden once kanal kapanmamali")
+        .expect("terminal hata olmamali");
+    assert_eq!(done.trim(), "data: [DONE]");
+
+    let son = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+    assert!(
+        matches!(son, Ok(None)),
+        "gercek terminalden sonra akis kapanmali, acik soket beklenmemeli: {son:?}"
     );
     eof_tx.send(()).unwrap();
 }

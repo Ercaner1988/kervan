@@ -103,7 +103,7 @@ pub(crate) async fn chat(
         }
     };
 
-    let model_adi = req.model.trim();
+    let model_adi = crate::eklenti::profil_trim(&req.model);
 
     // 1. REST yukarı akış kancası: model [rest.*] yapılandırmasına çözülürse yukari'ya devret
     if let Some((hedef, alt_model)) = st.rest_hedefi_coz(model_adi) {
@@ -259,7 +259,7 @@ pub(crate) async fn chat(
     // yapılmaz: hangisinin kastedildiği istemciden gelmeli, sunucu tahmin etmez.
     let panel_hesabi: Option<String> = match req.kervan.as_ref().and_then(|k| k.hesap.as_deref()) {
         None => None,
-        Some(ham) if ham.trim().is_empty() => None,
+        Some(ham) if crate::eklenti::profil_trim(ham).is_empty() => None,
         Some(ham) => {
             if otomatik {
                 return hata(
@@ -267,9 +267,9 @@ pub(crate) async fn chat(
                     "'auto' ile hesap sabitlenemez; saglayiciyi acikca belirt",
                 );
             }
-            let ham = ham.trim();
+            let ham = crate::eklenti::profil_trim(ham);
             let (onek, profil) = match ham.split_once(':') {
-                Some((s, p)) => (Some(s.trim()), p.trim()),
+                Some((s, p)) => (Some(s.trim()), crate::eklenti::profil_trim(p)),
                 None => (None, ham),
             };
             let saglayici_adi = adaylar
@@ -528,8 +528,20 @@ pub(crate) async fn chat(
                         ad,
                         yanit.status()
                     );
-                    havuz_denemesi(&st, ad, &req, &istem, &yonerge, &gonderilecek_istem, &secim)
-                        .await
+                    let Some(sonuc) = havuz_denemesi(
+                        &st,
+                        ad,
+                        &req,
+                        &istem,
+                        &yonerge,
+                        &gonderilecek_istem,
+                        &secim,
+                    )
+                    .await
+                    .transpose() else {
+                        continue;
+                    };
+                    sonuc
                 }
                 diger => diger,
             }
@@ -545,7 +557,14 @@ pub(crate) async fn chat(
             } else {
                 None
             };
-            havuz_denemesi(&st, ad, &req, &istem, &yonerge, &gonderilecek_istem, &secim).await
+            let Some(sonuc) =
+                havuz_denemesi(&st, ad, &req, &istem, &yonerge, &gonderilecek_istem, &secim)
+                    .await
+                    .transpose()
+            else {
+                continue;
+            };
+            sonuc
         };
 
         denenen += 1;
@@ -611,79 +630,95 @@ async fn eklenti_denemesi(
     req: &ChatRequest,
     secim: &SecimIstegi,
 ) -> Result<Response, (Response, bool)> {
-    let (profil, _izin) = if let Some(profil) = secim.hesap.as_deref() {
-        let profil = profil.trim().to_owned();
-        // Auto izni aday döngüsünde alır. Açık seçim aynı izni kullanır.
-        let izin = if secim.kesin {
-            None
-        } else {
-            hesap_kota_izni(st, saglayici, &profil)
-                .await
-                .map_err(|kod| (hesap_kota_hatasi(kod), false))?
-        };
-        (profil, izin)
-    } else {
-        let adaylar = st.eklenti_hub.profil_adaylari(saglayici).await;
-        if adaylar.is_empty() {
-            return Err((
-                hata(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Bağlı eklenti sekmesi bulunamadı",
-                ),
-                true,
-            ));
-        }
-        let mut secilen = None;
-        let mut red = StatusCode::TOO_MANY_REQUESTS;
-        for aday in adaylar {
-            match hesap_kota_izni(st, saglayici, &aday).await {
-                Ok(izin) => {
-                    secilen = Some((aday, izin));
-                    break;
-                }
-                Err(kod) if kod == StatusCode::SERVICE_UNAVAILABLE => red = kod,
-                Err(_) => {}
-            }
-        }
-        secilen.ok_or_else(|| {
-            (
-                hesap_kota_hatasi(red),
-                red == StatusCode::SERVICE_UNAVAILABLE,
-            )
-        })?
-    };
     println!(
         "[{}] istek Kervan Eklentisi uzerinden iletiliyor ({} karakter)",
         saglayici,
         gonderilecek_istem.len()
     );
     let t = std::time::Instant::now();
-    // Model menusu cozulurken dogrulanmisti; burada yalniz etiket eslestirmesi
-    // icin gerekli. Secim turlari ISTEMDEN ONCE, ayni sekmede uygulanir.
-    // Ölçüm varsa ÖLÇÜLEN menü, yoksa yapılandırma. Karar aşamasıyla AYNI
-    // kaynak kullanılmalı; aksi hâlde ölçülen kod ("otomatik") burada tanımsız
-    // görünüp 500 üretiyordu (2026-10-25).
-    let menu = secim
-        .menu
-        .clone()
-        .or_else(|| st.saglayicilar.get(saglayici).and_then(|s| s.model.clone()));
     let es = crate::eklenti::EklentiSecimi {
-        menu,
+        menu: secim
+            .menu
+            .clone()
+            .or_else(|| st.saglayicilar.get(saglayici).and_then(|s| s.model.clone())),
         model_kodu: secim.model_kodu.clone(),
         anahtarlar: secim.anahtarlar.clone(),
     };
-    let sonuc = match st
-        .eklenti_hub
-        .sor_secimli_hesap(
-            saglayici,
-            Some(&profil),
-            gonderilecek_istem,
-            Vec::new(),
-            &es,
-            st.timeout,
-        )
-        .await
+    let (profil, sonuc, _izin) = if secim.hesap.is_none()
+        && hesap_kota_tavanlari(&st.kota_ayar)
+            .iter()
+            .all(Option::is_none)
     {
+        let (profil, sonuc) = st
+            .eklenti_hub
+            .sor_secimli_secilen(saglayici, gonderilecek_istem, Vec::new(), &es, st.timeout)
+            .await
+            .map_err(|e| {
+                (
+                    hata(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("Eklenti hatası: {e:#}"),
+                    ),
+                    true,
+                )
+            })?;
+        (profil, sonuc, None)
+    } else {
+        let (profil, izin) = if let Some(profil) = secim.hesap.as_deref() {
+            let profil = crate::eklenti::profil_trim(profil).to_owned();
+            // Auto izni aday döngüsünde alır. Açık seçim aynı izni kullanır.
+            let izin = if secim.kesin {
+                None
+            } else {
+                hesap_kota_izni(st, saglayici, &profil)
+                    .await
+                    .map_err(|kod| (hesap_kota_hatasi(kod), false))?
+            };
+            (profil, izin)
+        } else {
+            let adaylar = st.eklenti_hub.profil_adaylari(saglayici).await;
+            if adaylar.is_empty() {
+                return Err((
+                    hata(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Bağlı eklenti sekmesi bulunamadı",
+                    ),
+                    true,
+                ));
+            }
+            let mut secilen = None;
+            let mut red = StatusCode::TOO_MANY_REQUESTS;
+            for aday in adaylar {
+                match hesap_kota_izni(st, saglayici, &aday).await {
+                    Ok(izin) => {
+                        secilen = Some((aday, izin));
+                        break;
+                    }
+                    Err(kod) if kod == StatusCode::SERVICE_UNAVAILABLE => red = kod,
+                    Err(_) => {}
+                }
+            }
+            secilen.ok_or_else(|| {
+                (
+                    hesap_kota_hatasi(red),
+                    red == StatusCode::SERVICE_UNAVAILABLE,
+                )
+            })?
+        };
+        let sonuc = st
+            .eklenti_hub
+            .sor_secimli_hesap(
+                saglayici,
+                Some(&profil),
+                gonderilecek_istem,
+                Vec::new(),
+                &es,
+                st.timeout,
+            )
+            .await;
+        (profil, sonuc, izin)
+    };
+    let sonuc = match sonuc {
         Err(e) => match e.downcast::<crate::eklenti::YarimYanit>() {
             Ok(crate::eklenti::YarimYanit(yarim)) => kurtar(st, saglayici, &profil, yarim).await,
             Err(e) => Err(e),
@@ -803,7 +838,7 @@ async fn havuz_denemesi(
     yonerge: &str,
     gonderilecek_istem: &str,
     secim: &SecimIstegi,
-) -> Result<Response, (Response, bool)> {
+) -> Result<Option<Response>, (Response, bool)> {
     // Model kodu cozulurken dogrulanmisti; burada yalniz eslestirme yapilir.
     // Yine de savunma amacli: tanimsiz kod istek gonderilmeden acik hataya duser.
     let model_istegi: Option<(crate::browser::ModelMenusu, String)> =
@@ -854,6 +889,7 @@ async fn havuz_denemesi(
     };
     let (mut lease, _izin) = match kiralama {
         Ok(l) => l,
+        Err(e) if secim.kesin && e.is::<kervan_havuz::pool::HesapHazirDegil>() => return Ok(None),
         Err(e) => {
             return Err((
                 hata(StatusCode::SERVICE_UNAVAILABLE, &format!("{e:#}")),
@@ -974,7 +1010,7 @@ async fn havuz_denemesi(
     };
 
     match sonuc {
-        Ok(metin) => Ok(yanit_olustur(st, req, metin, model_adi)),
+        Ok(metin) => Ok(Some(yanit_olustur(st, req, metin, model_adi))),
         // Ham neden zinciri ({e:#}) istemciye gider. Hatayi maskelemek, OmniRoute'un
         // gemini-web'de yaptigi ve teshisi imkansizlastiran seydi.
         Err(e) => Err((hata(StatusCode::BAD_GATEWAY, &format!("{e:#}")), true)),
@@ -1013,7 +1049,7 @@ async fn kurtar(st: &AppState, saglayici: &str, profil: &str, yarim: String) -> 
 /// (2026-10-25 ölçüldü). Kimlik istemciden geldiyse aynen yankılanır; istemci
 /// model belirtmediyse (`auto`/boş) sağlayıcı kimliği yazılır.
 fn yanit_model_adi(istenen: &str, saglayici: &str) -> String {
-    let t = istenen.trim();
+    let t = crate::eklenti::profil_trim(istenen);
     if t.is_empty() || t == "auto" {
         model_kimligi(saglayici)
     } else {

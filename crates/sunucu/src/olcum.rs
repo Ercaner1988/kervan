@@ -294,10 +294,15 @@ pub fn panel_kaydi(
 /// gönderiyor; hesap seçimi başka hiçbir alanla taşınamaz. Hesap kimliğe
 /// gömülmezse "hangi hesap" sorusu sessizce rastgele cevaplanır.
 pub fn hesap_eki(model: &str) -> (String, Option<String>) {
-    let govde = model.trim();
+    let govde = crate::eklenti::profil_trim(model);
     match govde.split_once('@') {
-        Some((sol, sag)) if !sag.trim().is_empty() && !sol.trim().is_empty() => {
-            (sol.trim().to_string(), Some(sag.trim().to_string()))
+        Some((sol, sag))
+            if !crate::eklenti::profil_trim(sag).is_empty() && !sol.trim().is_empty() =>
+        {
+            (
+                sol.trim().to_string(),
+                Some(crate::eklenti::profil_trim(sag).to_string()),
+            )
         }
         _ => (govde.to_string(), None),
     }
@@ -306,6 +311,14 @@ pub fn hesap_eki(model: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod testler {
     use super::*;
+
+    #[test]
+    fn profil_eki_eklentiyle_ayni_bosluk_kuralini_kullanir() {
+        assert_eq!(
+            hesap_eki("kervan/gemini@\u{feff}Işık\u{85}"),
+            ("kervan/gemini".into(), Some("Işık\u{85}".into())),
+        );
+    }
 
     #[test]
     fn slug_turkce_harfleri_katlar() {

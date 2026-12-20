@@ -197,6 +197,17 @@ enum Sabit {
     Birak(&'static str),
 }
 
+#[derive(Debug)]
+pub struct HesapHazirDegil;
+
+impl std::fmt::Display for HesapHazirDegil {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Seçilen hesap hazır değil")
+    }
+}
+
+impl std::error::Error for HesapHazirDegil {}
+
 /// Secilen hesabin oturumunu tutan kilit. Dusunce hesap serbest kalir.
 pub struct Lease<'a> {
     pub index: usize,
@@ -580,7 +591,7 @@ impl Pool {
             .hazir_zamani(simdi, &self.pacing)
             .is_none_or(|t| t > simdi)
         {
-            bail!("Seçilen hesap hazır değil");
+            bail!(HesapHazirDegil);
         }
         drop(durum);
         let (guard, yeni_dizi) = match self.oturumu_hazirla(i, oturum, guard).await {
@@ -738,6 +749,10 @@ impl Pool {
                         }
                     }
                     Sabit::Bekle(sure) => {
+                        if izin_al(self.slots[i].hesap_adi.clone()).await.is_none() {
+                            reddedilen.insert(i);
+                            continue;
+                        }
                         tokio::time::sleep(sure + Duration::from_millis(50)).await;
                         continue;
                     }
@@ -810,15 +825,23 @@ impl Pool {
                     continue;
                 }
                 let slot = &self.slots[i];
-                let mut st = slot.state.lock().await;
-                match st.hazir_zamani(simdi, &self.pacing) {
-                    // en az kullanilan kazanir
+                let (hazir, toplam) = {
+                    let mut st = slot.state.lock().await;
+                    (st.hazir_zamani(simdi, &self.pacing), st.total)
+                };
+                match hazir {
                     Some(t) if t <= simdi => {
-                        if aday.is_none_or(|(_, n)| st.total < n) {
-                            aday = Some((i, st.total));
+                        if aday.is_none_or(|(_, n)| toplam < n) {
+                            aday = Some((i, toplam));
                         }
                     }
-                    Some(t) if en_erken.is_none_or(|e| t < e) => en_erken = Some(t),
+                    Some(t) if en_erken.is_none_or(|e| t < e) => {
+                        if izin_al(slot.hesap_adi.clone()).await.is_some() {
+                            en_erken = Some(t);
+                        } else {
+                            reddedilen.insert(i);
+                        }
+                    }
                     Some(_) => {}
                     // Insan kapisinda: ne secilir ne beklenir.
                     None => {}

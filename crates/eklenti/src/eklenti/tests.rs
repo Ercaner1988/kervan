@@ -141,6 +141,200 @@ async fn profil_adaylari_en_az_kullanilan_ve_ad_sirasini_verir() {
     assert!(hub.profil_adaylari("bilinmeyen").await.is_empty());
 }
 
+#[test]
+fn profil_trim_js_trim_standardina_uyar() {
+    assert_eq!(
+        profil_trim("\u{0085}İşık\u{0085}"),
+        "\u{0085}İşık\u{0085}",
+        "JS trim U+0085 NEXT LINE'ı korur"
+    );
+    assert_eq!(
+        profil_trim("\u{FEFF} Işık \u{FEFF}"),
+        "Işık",
+        "JS trim U+FEFF BOM'u ve ASCII boşluğu atar"
+    );
+    assert_eq!(
+        profil_trim("\u{0009}\u{000A}\u{000D}\u{00A0}\u{2003}\u{2028}\u{3000}\u{FEFF}Şule\u{205F}"),
+        "Şule"
+    );
+    assert_eq!(profil_trim(" \u{FEFF} "), "");
+    assert_eq!(
+        hesap_anahtari("gemini", "\u{FEFF} Işık \u{FEFF}"),
+        "gemini:Işık"
+    );
+    assert_eq!(
+        hesap_anahtari("gemini", "\u{0085}Işık\u{0085}"),
+        "gemini:\u{0085}Işık\u{0085}"
+    );
+}
+
+#[tokio::test]
+async fn profil_normalizasyonu_kayit_anahtar_ve_secimde_ayni() {
+    let hub = EklentiHub::new();
+    let (tx_a, _rx_a) = mpsc::channel(4);
+    let (tx_b, _rx_b) = mpsc::channel(4);
+    let (tx_bos, _rx_bos) = mpsc::channel(4);
+    hub.sekme_kaydet("gemini".into(), "\u{FEFF} Işık \u{FEFF}".into(), tx_a)
+        .await;
+    hub.sekme_kaydet("gemini".into(), "\u{0085}Şule\u{0085}".into(), tx_b)
+        .await;
+    hub.sekme_kaydet("gemini".into(), "\u{FEFF}  \u{FEFF}".into(), tx_bos)
+        .await;
+
+    assert_eq!(
+        hub.bagli_hesaplar().await,
+        ["gemini:Işık", "gemini:\u{0085}Şule\u{0085}"]
+    );
+    assert_eq!(
+        hub.profil_adaylari("gemini").await,
+        ["Işık", "\u{0085}Şule\u{0085}"]
+    );
+    assert_eq!(
+        hub.hesap_sec("gemini", Some("\u{FEFF} Işık \u{FEFF}"))
+            .await
+            .unwrap()
+            .1,
+        "Işık"
+    );
+    assert_eq!(
+        hub.hesap_sec("gemini", Some("\u{0085}Şule\u{0085}"))
+            .await
+            .unwrap()
+            .1,
+        "\u{0085}Şule\u{0085}"
+    );
+    assert!(
+        hub.hesap_sec("gemini", Some("\u{FEFF} \u{FEFF}"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sor_secimli_secilen_atomik_secim_yapar_ve_profili_dondurur() {
+    let hub = EklentiHub::new();
+    let (tx_a, mut rx_a) = mpsc::channel(8);
+    let (tx_b, mut rx_b) = mpsc::channel(8);
+    hub.sekme_kaydet("gemini".into(), "a".into(), tx_a).await;
+    hub.sekme_kaydet("gemini".into(), "b".into(), tx_b).await;
+
+    let h = hub.clone();
+    let besleyici = tokio::spawn(async move {
+        for _ in 0..2 {
+            tokio::select! {
+                Some(GidenMesaj::Sor { id, .. }) = rx_a.recv() => {
+                    h.mesaji_isle(GelenMesaj::Parca {
+                        id,
+                        delta: "a yanıtı".into(),
+                        done: true,
+                    })
+                    .await;
+                }
+                Some(GidenMesaj::Sor { id, .. }) = rx_b.recv() => {
+                    h.mesaji_isle(GelenMesaj::Parca {
+                        id,
+                        delta: "b yanıtı".into(),
+                        done: true,
+                    })
+                    .await;
+                }
+                else => panic!("Sor gelmedi"),
+            }
+        }
+    });
+
+    let secim = EklentiSecimi::default();
+    let (s1, s2) = tokio::join!(
+        hub.sor_secimli_secilen(
+            "gemini",
+            "soru1",
+            Vec::new(),
+            &secim,
+            std::time::Duration::from_secs(2)
+        ),
+        hub.sor_secimli_secilen(
+            "gemini",
+            "soru2",
+            Vec::new(),
+            &secim,
+            std::time::Duration::from_secs(2)
+        ),
+    );
+    let (p1, r1) = s1.expect("seçim 1");
+    let (p2, r2) = s2.expect("seçim 2");
+    let mut profiller = vec![p1, p2];
+    assert!(r1.is_ok(), "1. istek: {r1:?}");
+    assert!(r2.is_ok(), "2. istek: {r2:?}");
+    profiller.sort();
+    assert_eq!(
+        profiller,
+        vec!["a", "b"],
+        "atomik seçim iki ayrı profil seçmeli"
+    );
+    besleyici.await.unwrap();
+    let kullanim = hub.kullanim.lock().await;
+    assert_eq!(kullanim.get("gemini:a").copied(), Some(1));
+    assert_eq!(kullanim.get("gemini:b").copied(), Some(1));
+}
+
+#[tokio::test]
+async fn sor_secimli_secilen_ic_hata_secilen_profili_tasir() {
+    let hub = EklentiHub::new();
+    let (tx, mut rx) = mpsc::channel(GIDEN_KUYRUK_KAPASITESI);
+    hub.sekme_kaydet("gemini".into(), "p".into(), tx).await;
+    let h = hub.clone();
+    let besleyici = tokio::spawn(async move {
+        let Some(GidenMesaj::Sor { id, .. }) = rx.recv().await else {
+            panic!("önce Sor gelmeli")
+        };
+        h.mesaji_isle(GelenMesaj::Parca {
+            id,
+            delta: "Yarım cümle".into(),
+            done: false,
+        })
+        .await;
+        rx.recv().await
+    });
+    let secim = EklentiSecimi::default();
+    let (profil, sonuc) = hub
+        .sor_secimli_secilen(
+            "gemini",
+            "soru",
+            Vec::new(),
+            &secim,
+            std::time::Duration::from_millis(300),
+        )
+        .await
+        .expect("seçim başarılı");
+    assert_eq!(profil, "p");
+    let yarim = sonuc
+        .unwrap_err()
+        .downcast::<YarimYanit>()
+        .expect("YarimYanit korunmalı");
+    assert_eq!(yarim.0, "Yarım cümle");
+    assert!(matches!(
+        besleyici.await.unwrap(),
+        Some(GidenMesaj::Durdur { .. })
+    ));
+    assert_eq!(hub.kullanim.lock().await.get("gemini:p").copied(), Some(1));
+}
+
+#[tokio::test]
+async fn sor_secimli_secilen_secim_yoksa_dis_hata_doner() {
+    let hub = EklentiHub::new();
+    let secim = EklentiSecimi::default();
+    let sonuc = hub
+        .sor_secimli_secilen(
+            "gemini",
+            "soru",
+            Vec::new(),
+            &secim,
+            std::time::Duration::from_secs(1),
+        )
+        .await;
+    assert!(sonuc.is_err());
+}
+
 #[tokio::test]
 async fn profil_kaydi_secim_ve_kota_ayni_kimligi_kullanir() {
     let hub = EklentiHub::new();
