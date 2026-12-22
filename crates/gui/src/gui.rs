@@ -1,4 +1,4 @@
-//! Kervan Masaüstü Sade Pano (kilim-tema + eframe 0.36 + WGPU).
+//! Kervan Masaüstü Sade Pano (kilim-tema + eframe 0.37 + WGPU).
 //!
 //! Standart: KERVAN-PANO-ANTIGRAVITY-ISTEMI.md & KERVAN-ARAYUZ-ISTEMI.md
 //! - Tek pencere, kilim-tema açık/koyu kâğıt lifi paleti
@@ -115,10 +115,9 @@ pub struct KervanApp {
 }
 
 impl KervanApp {
-    pub fn new(state: Arc<AppState>, port: u16) -> Self {
+    pub fn new(state: Arc<AppState>, port: u16, tema_tercihi: TemaTercihi) -> Self {
         let canli = CanliDepo::yeni(Arc::clone(&state), port);
         let pano_durumu = PanoEkraniDurumu::default();
-        let tema_tercihi = TemaTercihi::varsayilan(Varyant::CamGobegiAltin);
 
         Self {
             state,
@@ -180,10 +179,14 @@ impl KervanApp {
                 visuals.window_fill = egui::Color32::from_rgb(20, 21, 23);
                 cc.egui_ctx.set_visuals(visuals);
 
-                // kilim-tema açık ve koyu temalarını egui context'e kur
+                // Öntanımlı olarak bütün Kilim uygulamalarının ortak teması.
+                let tercih =
+                    TemaTercihi::yukle("kervan", TemaTercihi::varsayilan(Varyant::CamGobegiAltin));
+                // Tema paketi `yukle` ile etkin olur; renkler ondan sonra kurulur.
                 kilim_tema::iki_temayi_kur(&cc.egui_ctx);
+                tercih.uygula(&cc.egui_ctx);
                 log_yaz("kilim-tema iki_temayi_kur başarıyla bağlandı.");
-                Ok(Box::new(Self::new(state, port)))
+                Ok(Box::new(Self::new(state, port, tercih)))
             }),
         )
     }
@@ -192,6 +195,7 @@ impl KervanApp {
 impl eframe::App for KervanApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.kare_sayisi += 1;
+        self.tema_tercihi.ortaktan_tazele(ui.ctx());
         if self.kare_sayisi <= 5 || self.kare_sayisi.is_multiple_of(100) {
             log_yaz(&format!(
                 "KervanApp::ui çağrıldı, kare={}",
