@@ -2525,7 +2525,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kilim-betik"
 version = "0.1.0"
-source = "git+https://github.com/Ercaner1988/kilim-tema?rev=b86166f4eb9afc199bb3c8085c7392137fa9c32a#b86166f4eb9afc199bb3c8085c7392137fa9c32a"
+source = "git+https://github.com/Ercaner1988/kilim-tema?rev=a50b7da083c88ff5dcb5fa265ec85734f7031a2b#a50b7da083c88ff5dcb5fa265ec85734f7031a2b"
 dependencies = [
  "egui",
  "kilim-cekirdek",
@@ -2536,7 +2536,7 @@ dependencies = [
 [[package]]
 name = "kilim-cekirdek"
 version = "0.1.0"
-source = "git+https://github.com/Ercaner1988/kilim-tema?rev=b86166f4eb9afc199bb3c8085c7392137fa9c32a#b86166f4eb9afc199bb3c8085c7392137fa9c32a"
+source = "git+https://github.com/Ercaner1988/kilim-tema?rev=a50b7da083c88ff5dcb5fa265ec85734f7031a2b#a50b7da083c88ff5dcb5fa265ec85734f7031a2b"
 dependencies = [
  "egui",
  "image",
@@ -2546,7 +2546,7 @@ dependencies = [
 [[package]]
 name = "kilim-palet"
 version = "0.1.0"
-source = "git+https://github.com/Ercaner1988/kilim-tema?rev=b86166f4eb9afc199bb3c8085c7392137fa9c32a#b86166f4eb9afc199bb3c8085c7392137fa9c32a"
+source = "git+https://github.com/Ercaner1988/kilim-tema?rev=a50b7da083c88ff5dcb5fa265ec85734f7031a2b#a50b7da083c88ff5dcb5fa265ec85734f7031a2b"
 dependencies = [
  "egui",
 ]
@@ -2554,7 +2554,7 @@ dependencies = [
 [[package]]
 name = "kilim-tema"
 version = "0.1.0"
-source = "git+https://github.com/Ercaner1988/kilim-tema?rev=b86166f4eb9afc199bb3c8085c7392137fa9c32a#b86166f4eb9afc199bb3c8085c7392137fa9c32a"
+source = "git+https://github.com/Ercaner1988/kilim-tema?rev=a50b7da083c88ff5dcb5fa265ec85734f7031a2b#a50b7da083c88ff5dcb5fa265ec85734f7031a2b"
 dependencies = [
  "egui",
  "kilim-betik",
