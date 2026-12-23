@@ -70,6 +70,16 @@ pub fn eksik_anahtarlar(ozet: &Ozet) -> Vec<&str> {
         .collect()
 }
 
+/// Tema menüsü; değişiklik kaydedilir (ortak tema izleniyorsa bütün Kilim uygulamalarına geçer).
+/// Tercih `TemaTercihi::yukle` ile yüklenmediyse (sınamalar) dosyaya yazılmaz.
+pub(crate) fn tema_menusu(ui: &mut Ui, tercih: &mut TemaTercihi) {
+    if kilim_tema::tema_secici(ui, tercih)
+        && let Some((uygulama, _)) = kilim_tema::ortak::etkin_uygulama()
+    {
+        tercih.kaydet(&uygulama);
+    }
+}
+
 /// Üst şerit.
 ///
 /// m02388: anahtar ekleme yolu yalnız 6. sekmenin ("⚙ Ayar") içindeydi; Canlı
@@ -138,7 +148,7 @@ pub fn render_ust_serit(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            kilim_tema::tema_secici(ui, tema_tercihi);
+            tema_menusu(ui, tema_tercihi);
             // G7: düğmeler önceden `let _ = ui.button(...).clicked();` idi —
             // tıklanabiliyor ama hiçbir şey yapmıyordu. Bağlanana kadar kapalı
             // ve nedeni yazılı.

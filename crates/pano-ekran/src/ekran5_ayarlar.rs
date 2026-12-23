@@ -53,7 +53,7 @@ pub fn render(ui: &mut Ui, ozet: &Ozet, tema_tercihi: &mut TemaTercihi, form: &m
 
                     ui.horizontal(|ui| {
                         ui.label("Tema Seçici:");
-                        kilim_tema::tema_secici(ui, tema_tercihi);
+                        crate::tema_menusu(ui, tema_tercihi);
                     });
 
                     ui.add_space(8.0);

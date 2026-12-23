@@ -2,6 +2,7 @@
 name = "kervan-akis-gui"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.95" # eframe 0.37
 license.workspace = true
 description = "Kervan akış panelleri (egui): hesap havuzu, ses ve video laboratuvarı, medya arşivi"
 
