@@ -22,7 +22,7 @@ license = "MIT"
 [workspace.dependencies]
 # Ortak Türkçe katlama (altin-kapi ADR 0002); git + rev: kardeş depo yolu CI'da yok.
 katla = { git = "https://github.com/Ercaner1988/katla", rev = "450d13f85e4ab74d9e2d646f6417c768ce56f32c" }
-kilim-tema = { git = "https://github.com/Ercaner1988/kilim-tema", rev = "a50b7da083c88ff5dcb5fa265ec85734f7031a2b" } # ortak tema (kilim-tema ADR 0003)
+kilim-tema = { git = "https://github.com/Ercaner1988/kilim-tema", rev = "10335950864bdc05f4da947e1b30eb5bda4ab3a1" } # ortak tema (kilim-tema ADR 0003)
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }
 # Öntanımlılar, `system_fonts` dışında: o özellik fontconfig (C/FFI) getirir.
